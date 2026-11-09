@@ -12,23 +12,34 @@ ROUNDED = 1e-4  # results CSVs keep four decimals
 def test_end_to_end_writes_every_output(results_dir):
     out = results_dir
     rows = pd.read_csv(out / "results.csv")
-    per_task = len(MODELS) + len(METHODS) * 2  # 6 features -> k in (5, 6)
+    per_task = len(MODELS) + 2 + len(METHODS) * 2  # two TTL baselines; 6 features -> k in (5, 6)
     assert len(rows) == 2 * per_task
     ladder = pd.read_csv(out / "improvement.csv")
     assert list(ladder["variant"].unique()) == [
         "base",
-        "+prior shift",
+        "+global shift",
+        "+calibrated shift",
+        "+group shift",
         "+class bias",
-        "+prior shift +class bias",
+        "+group shift +class bias",
         "+feedback",
-        "+feedback +prior shift",
-        "+feedback +prior shift +class bias",
+        "+feedback +group shift",
+        "+feedback +group shift +class bias",
+        "+random feedback",
+        "oracle group shift",
     ]
-    assert (ladder["eval_rows"] == 150 - 5 * 5).all()  # every variant scored on the same unlabelled flows
+    assert set(ladder["features"]) == {"all", "no_ttl"}
+    assert (ladder["eval_rows"] == 150).all()  # cross-fitted, so every test flow is scored
+    assert (ladder["labels_per_fold"] == 5 * 5).all()
+    for name in ("bootstrap", "em_estimates", "group_sensitivity", "feedback_choice", "ladder_seeds"):
+        assert len(pd.read_csv(out / f"{name}.csv")), name
+    assert {"auc", "far_at_base_detection"} <= set(ladder.columns)
+    assert len(pd.read_csv(out / "ranking_stability.csv")) == 2 * len(METHODS) * 2  # 2 tasks, 3 methods, 2 k
     zero_day = pd.read_csv(out / "zero_day.csv")
     assert set(zero_day["held_out"]) == {"Exploits", "Worms"}
     for name in [
         "class_counts.csv",
+        "model_choice.csv",
         "ceiling.csv",
         "ranking_binary.csv",
         "per_class_recall_multiclass.csv",
@@ -58,6 +69,33 @@ def test_end_to_end_writes_every_output(results_dir):
         assert 0 <= diagnosis[share] <= 1 or pd.isna(diagnosis[share])
     ttl = pd.read_csv(out / "ttl_shift.csv")
     assert set(ttl["split"]) == {"train", "test"} and ttl["attack_share"].between(0, 1).all()
+
+
+def test_feedback_curve_is_like_for_like_with_the_ladder(results_dir):
+    """Every point of the curve scores the same flows, so its ends are the ladder's own rows."""
+    ladder = pd.read_csv(results_dir / "improvement.csv").set_index(["task", "features", "variant"])
+    curve = pd.read_csv(results_dir / "feedback_curve.csv")
+    for (task, features), rows in curve.groupby(["task", "features"]):
+        rows = rows.sort_values("labels")
+        for end, variant in ((rows.iloc[0], "base"), (rows.iloc[-1], "+feedback")):
+            row = ladder.loc[(task, features, variant)]
+            assert end["macro_f1"] == pytest.approx(row["macro_f1"], abs=ROUNDED), (task, variant)
+            assert end["false_alarm_rate"] == pytest.approx(row["false_alarm_rate"], abs=ROUNDED)
+
+
+def test_ladder_base_matches_the_full_file_baseline(results_dir):
+    ladder = pd.read_csv(results_dir / "improvement.csv")
+    base = ladder[(ladder["variant"] == "base") & (ladder["features"] == "all")].set_index("task")
+    results = pd.read_csv(results_dir / "results.csv")
+    xgb = results[(results["selection"] == "none") & (results["model"] == "XGBoost")].set_index("task")
+    for task in ("binary", "multiclass"):
+        assert base.loc[task, "macro_f1"] == pytest.approx(xgb.loc[task, "macro_f1"], abs=ROUNDED)
+
+
+def test_diagnosis_records_false_alarms_on_attack_ttls_for_training_and_test(results_dir):
+    diagnosis = pd.read_csv(results_dir / "diagnosis.csv").iloc[0]
+    for column in ("oof_far_attack_ttl", "test_far_attack_ttl"):
+        assert 0 <= diagnosis[column] <= 1 or pd.isna(diagnosis[column])
 
 
 def test_ceilings_bound_every_model_on_the_same_rows(results_dir):

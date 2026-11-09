@@ -1,0 +1,9 @@
+task,features,fold,em_uncalibrated,em_calibrated,em_group_weighted,train_share,true_test_share
+binary,all,0,0.6348,0.6323,0.6133,0.6806,0.5506
+binary,all,1,0.6364,0.6339,0.6144,0.6806,0.5506
+binary,no_ttl,0,0.6327,0.6301,0.5982,0.6806,0.5506
+binary,no_ttl,1,0.6344,0.6318,0.5996,0.6806,0.5506
+multiclass,all,0,0.6261,0.6268,0.5982,0.6806,0.5506
+multiclass,all,1,0.6285,0.6292,0.6009,0.6806,0.5506
+multiclass,no_ttl,0,0.6248,0.6261,0.5863,0.6806,0.5506
+multiclass,no_ttl,1,0.6267,0.6280,0.5880,0.6806,0.5506

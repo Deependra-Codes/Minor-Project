@@ -16,7 +16,7 @@ NAVY, BLUE, ORANGE = "#0B1F3A", "#2A78D6", "#EB6834"
 INK, MUTED, LINE, SURFACE = "#1F1F1E", "#6B6A64", "#E4E3DF", "#F5F7FA"
 plt.rcParams.update({"font.family": "Inter", "font.size": 11, "text.color": INK})
 
-# Official partition, training file. Same table as docs/research.md; ids.run re-checks it on the real data.
+# Official partition, training file. Same table as README.md; ids.run re-checks it on the real data.
 TRAIN_COUNTS = {
     "Normal": 56_000,
     "Generic": 40_000,
@@ -83,13 +83,14 @@ def pipeline(path: Path) -> None:
     steps = [  # (title, caption, optional)
         ("Official CSVs", "175,341 train\n82,332 test", False),
         ("Preprocess", "drop row id; encode\nprotocol, service, state", False),
-        ("Train XGBoost", "all 42 features;\n5-fold out-of-fold copy", False),
-        ("Rare-class bias", "one offset per class,\ntuned for macro-F1", False),
-        ("Prior shift", "EM estimates the live\nattack share, no labels", False),
-        ("Analyst feedback", "optional: 5 rounds of\n200 labelled flows", True),
-        ("Evaluate once", "on the flows\nnobody labelled", False),
+        ("Train XGBoost", "picked on training data;\n5-fold out-of-fold copy", False),
+        ("Calibrate", "one temperature, one bias\nper class, fitted on OOF", False),
+        ("Group prior shift", "EM per learned group,\nfrom the other test half", False),
+        ("Rare-class bias", "tuned on OOF, reweighted\nto the estimated mix", False),
+        ("Analyst feedback", "optional: 5 rounds of\n200 labels, other half", True),
+        ("Score", "each half by a pipeline\nthat never read it", False),
     ]
-    fig, ax = plt.subplots(figsize=(16, 3.0))
+    fig, ax = plt.subplots(figsize=(18.5, 3.0))
     w, gap = 2.2, 0.35
     for i, (title, caption, optional) in enumerate(steps):
         x = i * (w + gap)
@@ -100,7 +101,7 @@ def pipeline(path: Path) -> None:
         ax.text(x + w / 2, 0.95, caption, ha="center", va="center", fontsize=9, color=MUTED, linespacing=1.4)
         if i < len(steps) - 1:
             _arrow(ax, (x + w + 0.04, 1.17), (x + w + gap - 0.04, 1.17))
-    left, right = 1 * (w + gap), 4 * (w + gap) + w
+    left, right = 1 * (w + gap), 5 * (w + gap) + w
     ax.plot([left, left, right, right], [0.42, 0.3, 0.3, 0.42], color=NAVY, lw=1.4)
     ax.text((left + right) / 2, 0.12, "never sees a test label", ha="center", fontsize=11, color=NAVY)
     ax.set_xlim(-0.1, len(steps) * w + (len(steps) - 1) * gap + 0.1)

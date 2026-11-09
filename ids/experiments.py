@@ -1,37 +1,24 @@
 """The experiments. Each takes the official split, returns rows, and saves its own figures."""
 
 from pathlib import Path
-from time import perf_counter
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import StratifiedKFold, cross_val_predict
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import StratifiedKFold, cross_val_predict, train_test_split
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import QuantileTransformer
 
-from ids.adapt import em_attack_share, prior_shift, query_uncertain, tune_class_bias
 from ids.ceiling import identifiability
 from ids.data import NORMAL, Split, Task, make_split, target
+from ids.evasion import attack_ttls, feature_sets
 from ids.metrics import per_class_f1, per_class_recall, score
-from ids.models import MODELS, SEED, fit
-from ids.plots import conflict_chart, confusion, recall_gain, selection_curve, zero_day_chart
+from ids.models import FINAL_MODEL, MODELS, SEED, fit_proba
+from ids.plots import conflict_chart, selection_curve, zero_day_chart
 from ids.selection import METHODS, rank_features
 
 KS = (5, 10, 15, 20, 30)
 SELECTION_MODEL = "HistGB"  # fast enough for 36 refits; the ranking, not the model, is under test
-FINAL_MODEL = "XGBoost"
-ROUNDS, WEIGHT = 5, 20  # analyst feedback: 5 rounds; a labelled flow counts as 20 training flows
-EPS = 1e-12
-
-
-def fit_proba(name: str, X_train: pd.DataFrame, y_train: pd.Series, X_test: pd.DataFrame, weight=None):
-    """Returns classes, test probabilities, fit seconds, predict µs per row."""
-    start = perf_counter()
-    model, classes = fit(name, X_train, y_train, weight)
-    fit_s = perf_counter() - start
-    start = perf_counter()
-    proba = model.predict_proba(X_test)
-    return classes, proba, fit_s, (perf_counter() - start) / len(X_test) * 1e6
 
 
 def evaluate(name: str, split: Split, columns: list[str]) -> tuple[dict, np.ndarray]:
@@ -41,6 +28,18 @@ def evaluate(name: str, split: Split, columns: list[str]) -> tuple[dict, np.ndar
     pred = classes[proba.argmax(1)]
     row = {"model": name, "n_features": len(columns), **score(split.y_test, pred)}
     return row | {"fit_s": fit_s, "predict_us_per_row": predict_us}, pred
+
+
+def model_choice(split: Split, task: Task) -> list[dict]:
+    """Every model on a stratified 20% of the training file. FINAL_MODEL is justified here, never on test."""
+    X_fit, X_val, y_fit, y_val = train_test_split(
+        split.X_train, split.y_train, test_size=0.2, stratify=split.y_train, random_state=SEED
+    )
+    rows = []
+    for name in MODELS:
+        classes, proba, _, _ = fit_proba(name, X_fit, y_fit, X_val)
+        rows.append({"task": task, "model": name} | score(y_val, classes[proba.argmax(1)]))
+    return rows
 
 
 def baselines(split: Split, task: Task, out: Path) -> list[dict]:
@@ -54,6 +53,9 @@ def baselines(split: Split, task: Task, out: Path) -> list[dict]:
         pd.DataFrame(table).rename_axis("class").to_csv(
             out / f"per_class_{kind}_{task}.csv", float_format="%.4f"
         )
+    for name, cols in (("sttl only", ["sttl"]), ("sttl + proto", ["sttl", "proto"])):  # the trivial baselines
+        row, _ = evaluate(SELECTION_MODEL, split, cols)
+        rows.append({"task": task, "selection": name} | row)
     return rows
 
 
@@ -73,70 +75,6 @@ def selection(split: Split, task: Task, out: Path) -> list[dict]:
     return rows
 
 
-def feedback_loop(split: Split, per_round: int) -> tuple[np.ndarray, np.ndarray, float, list[dict]]:
-    """An analyst labels the least certain test flows, the model is refit, ROUNDS times.
-
-    Returns the labelled indices, the final test probabilities, the weighted attack share the final model
-    was trained on, and one curve row per round, scored on the flows not labelled so far.
-    """
-    classes = np.unique(split.y_train)
-    labelled = np.array([], dtype=int)
-    _, proba, _, _ = fit_proba(FINAL_MODEL, split.X_train, split.y_train, split.X_test)
-    curve = [{"labels": 0} | score(split.y_test, classes[proba.argmax(1)])]
-    for _ in range(ROUNDS):
-        labelled = np.r_[labelled, query_uncertain(proba, per_round, labelled)]
-        y = pd.concat([split.y_train, split.y_test.iloc[labelled]])
-        weight = np.r_[np.ones(len(split.y_train)), np.full(len(labelled), WEIGHT)]
-        X = pd.concat([split.X_train, split.X_test.iloc[labelled]])
-        _, proba, _, _ = fit_proba(FINAL_MODEL, X, y, split.X_test, weight)
-        rest = np.setdiff1d(np.arange(len(split.y_test)), labelled)
-        curve.append(
-            {"labels": len(labelled)} | score(split.y_test.iloc[rest], classes[proba[rest].argmax(1)])
-        )
-    return labelled, proba, float(np.average(y != NORMAL, weights=weight)), curve
-
-
-def improve(split: Split, task: Task, out: Path, per_round: int) -> tuple[list[dict], list[dict]]:
-    """FINAL_MODEL; label-free prior shift and class bias; then analyst feedback. All scored on the same
-    test flows: the ones no analyst labelled."""
-    classes = np.unique(split.y_train)
-    y = np.searchsorted(classes, split.y_train)
-    normal = int(np.searchsorted(classes, NORMAL))
-    cv = StratifiedKFold(5, shuffle=True, random_state=SEED)
-    oof = cross_val_predict(MODELS[FINAL_MODEL](SEED), split.X_train, y, cv=cv, method="predict_proba")
-    bias = tune_class_bias(np.log(oof + EPS), y, fixed=normal)
-    _, proba, _, _ = fit_proba(FINAL_MODEL, split.X_train, split.y_train, split.X_test)
-    labelled, fb_proba, fb_share, curve = feedback_loop(split, per_round)
-    rest = np.setdiff1d(np.arange(len(split.y_test)), labelled)
-
-    def shifted(p: np.ndarray, trained_share: float) -> np.ndarray:
-        live_share = em_attack_share(1 - p[rest, normal], trained_share)  # unlabelled flows only
-        return prior_shift(np.log(p + EPS), normal, trained_share, live_share)
-
-    base, train_share = np.log(proba + EPS), float(np.mean(y != normal))
-    variants = {
-        "base": base,
-        "+prior shift": shifted(proba, train_share),
-        "+class bias": base + bias,
-        "+prior shift +class bias": shifted(proba, train_share) + bias,
-        "+feedback": np.log(fb_proba + EPS),
-        "+feedback +prior shift": shifted(fb_proba, fb_share),
-        "+feedback +prior shift +class bias": shifted(fb_proba, fb_share) + bias,
-    }
-    y_rest = split.y_test.iloc[rest]
-    preds = {k: classes[v[rest].argmax(1)] for k, v in variants.items()}
-    meta = {"task": task, "model": FINAL_MODEL, "labels_used": len(labelled), "eval_rows": len(rest)}
-    rows = [meta | {"variant": k} | score(y_rest, pred) for k, pred in preds.items()]
-    final = preds["+feedback +prior shift +class bias"]
-    recalls = {"base": per_class_recall(y_rest, preds["base"]), "final": per_class_recall(y_rest, final)}
-    pd.DataFrame(recalls).rename_axis("class").to_csv(out / f"recall_gain_{task}.csv", float_format="%.4f")
-    recall_gain(
-        *recalls.values(), out / f"recall_gain_{task}.png", f"{task}: per-class recall, base vs final"
-    )
-    confusion(y_rest, final, out / f"confusion_{task}.png", f"{task}: final model")
-    return rows, [{"task": task} | row for row in curve]
-
-
 def ceiling(split: Split, task: Task, out: Path) -> dict:
     """Best possible test scores with these features; the multiclass run also plots per-class conflicts."""
     result = identifiability(split.X_test, split.y_test)
@@ -148,26 +86,53 @@ def ceiling(split: Split, task: Task, out: Path) -> dict:
     return {"task": task} | flat
 
 
+def _same_ttl_auc(held, normal, ttl, hosts, attack_score) -> float:
+    """AUC of held-out attacks against normal flows inside each attack-host TTL, weighted by attacks.
+
+    Inside one TTL value a TTL rule scores no better than chance (0.5), so this is the bar to clear.
+    """
+    aucs, weights = [], []
+    for value in hosts:
+        rows = (ttl == value) & (held | normal)
+        if 0 < held[rows].sum() < rows.sum():
+            aucs.append(roc_auc_score(held[rows], attack_score[rows]))
+            weights.append(held[rows].sum())
+    return float(np.average(aucs, weights=weights)) if aucs else float("nan")
+
+
 def zero_day(train: pd.DataFrame, test: pd.DataFrame, out: Path) -> list[dict]:
-    """Leave one attack type out of training; does the binary detector still flag it?"""
+    """Leave one attack type out of training; does the binary detector still flag it, and why?
+
+    Attacks almost all carry the testbed's TTLs, so a detector can flag them by host alone. Two controls
+    separate that from behaviour: the false-alarm rate, and the AUC of held-out attacks against the normal
+    flows that carry the same attack-host TTLs. Each feature set is measured with and without TTL fields.
+    """
     test_cat = target(test, "multiclass").to_numpy()
+    normal, ttl, hosts = test_cat == NORMAL, test["sttl"].to_numpy(), attack_ttls(train)
     full = make_split(train, test, "binary")
-    classes, proba, _, _ = fit_proba(SELECTION_MODEL, full.X_train, full.y_train, full.X_test)
-    seen = classes[proba.argmax(1)]
     rows = []
-    for attack in sorted(set(test_cat) - {NORMAL}):
-        held = make_split(train[target(train, "multiclass") != attack], test, "binary")
-        classes, proba, _, _ = fit_proba(SELECTION_MODEL, held.X_train, held.y_train, held.X_test)
-        unseen, mask = classes[proba.argmax(1)], test_cat == attack
-        rows.append(
-            {
-                "held_out": attack,
-                "test_rows": int(mask.sum()),
-                "detection_seen": float(np.mean(seen[mask] != NORMAL)),
-                "detection_unseen": float(np.mean(unseen[mask] != NORMAL)),
-            }
-        )
-    zero_day_chart(pd.DataFrame(rows), out / "zero_day.png")
+    for features, cols in feature_sets(full.X_train.columns).items():
+        classes, proba, _, _ = fit_proba(SELECTION_MODEL, full.X_train[cols], full.y_train, full.X_test[cols])
+        seen = classes[proba.argmax(1)]
+        for attack in sorted(set(test_cat) - {NORMAL}):
+            held = make_split(train[target(train, "multiclass") != attack], test, "binary")
+            classes, proba, _, _ = fit_proba(
+                SELECTION_MODEL, held.X_train[cols], held.y_train, held.X_test[cols]
+            )
+            unseen, mask = classes[proba.argmax(1)], test_cat == attack
+            auc = _same_ttl_auc(mask, normal, ttl, hosts, proba[:, list(classes).index("Attack")])
+            rows.append(
+                {
+                    "held_out": attack,
+                    "features": features,
+                    "test_rows": int(mask.sum()),
+                    "detection_seen": float(np.mean(seen[mask] != NORMAL)),
+                    "detection_unseen": float(np.mean(unseen[mask] != NORMAL)),
+                    "far_unseen": float(np.mean(unseen[normal] != NORMAL)),
+                    "auc_same_ttl": auc,
+                }
+            )
+    zero_day_chart(pd.DataFrame(rows).query("features == 'all'"), out / "zero_day.png")
     return rows
 
 
@@ -188,6 +153,22 @@ def diagnose(train: pd.DataFrame, test: pd.DataFrame, out: Path) -> list[dict]:
     normal = binary.y_test.to_numpy() == NORMAL
     flagged = classes[proba.argmax(1)] != NORMAL
     false_alarm, kept = normal & flagged, normal & ~flagged
+    # A fixed rule's false-alarm rate on a group cannot change under pure label shift; compare both sides.
+    hosts = attack_ttls(train)
+    y_int = np.searchsorted(classes, binary.y_train)
+    cv = StratifiedKFold(5, shuffle=True, random_state=SEED)
+    oof = cross_val_predict(MODELS[FINAL_MODEL](SEED), binary.X_train, y_int, cv=cv, method="predict_proba")
+    train_normal_hosts = (binary.y_train.to_numpy() == NORMAL) & train["sttl"].isin(hosts).to_numpy()
+    test_normal_hosts = normal & test["sttl"].isin(hosts).to_numpy()
+    oof_flagged = classes[oof.argmax(1)] != NORMAL
+    host_far = {
+        "oof_far_attack_ttl": float(oof_flagged[train_normal_hosts].mean())
+        if train_normal_hosts.any()
+        else float("nan"),
+        "test_far_attack_ttl": float(flagged[test_normal_hosts].mean())
+        if test_normal_hosts.any()
+        else float("nan"),
+    }
     classes, proba, _, _ = fit_proba(FINAL_MODEL, multi.X_train, multi.y_train, multi.X_test)
     read_as = pd.Series(classes[proba.argmax(1)][false_alarm]).value_counts(normalize=True)
 
@@ -210,4 +191,5 @@ def diagnose(train: pd.DataFrame, test: pd.DataFrame, out: Path) -> list[dict]:
             "fa_train_neighbour_attack_share": neighbour_attack_share(false_alarm),
             "ok_train_neighbour_attack_share": neighbour_attack_share(kept),
         }
+        | host_far
     ]

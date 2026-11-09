@@ -116,6 +116,8 @@ def test_every_ttl_edit_is_scored_with_ct_state_ttl_rederived():
     sweep = pd.DataFrame(_sweep(fitted, split, attack, _ct_rule()))
     by_ttl = sweep[sweep["model"] == "XGBoost"].set_index("ttl")["detection"]
     assert len(sweep) == 512 and by_ttl[31] == 0.0 and by_ttl[254] == 1.0  # over the three attacks only
+    observed = sweep[sweep["model"] == "XGBoost"].set_index("ttl")["in_train"]
+    assert set(observed[observed].index) == {31, 62, 254}  # the model has never seen any other value
     types = np.array(["Exploits", "Exploits", "DoS", "Normal"])
     rewrites = pd.DataFrame(_rewrites(fitted, split, _train_frame(), _ct_rule(), types))
     assert (rewrites["clean_detection"] == 1.0).all() and (rewrites["detection"] == 0.0).all()

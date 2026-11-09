@@ -6,6 +6,7 @@ re-run is not a result.
 """
 
 from collections.abc import Callable
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
@@ -18,6 +19,7 @@ from sklearn.tree import DecisionTreeClassifier
 from xgboost import XGBClassifier
 
 SEED = 42
+FINAL_MODEL = "XGBoost"  # picked on a hold-out of the training file: results/model_choice.csv
 
 MODELS: dict[str, Callable[[int], ClassifierMixin]] = {
     "LogReg": lambda seed: make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)),
@@ -40,3 +42,13 @@ def fit(name: str, X: pd.DataFrame, y: pd.Series, weight: np.ndarray | None = No
     extra = {} if weight is None else {"sample_weight": weight}  # a Pipeline rejects sample_weight=None
     model.fit(X, np.searchsorted(classes, y), **extra)
     return model, classes
+
+
+def fit_proba(name: str, X_train: pd.DataFrame, y_train: pd.Series, X_test: pd.DataFrame, weight=None):
+    """Returns classes, test probabilities, fit seconds, predict µs per row."""
+    start = perf_counter()
+    model, classes = fit(name, X_train, y_train, weight)
+    fit_s = perf_counter() - start
+    start = perf_counter()
+    proba = model.predict_proba(X_test)
+    return classes, proba, fit_s, (perf_counter() - start) / len(X_test) * 1e6

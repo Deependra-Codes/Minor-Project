@@ -1,0 +1,13 @@
+task,model,accuracy,macro_f1,weighted_f1,detection_rate,false_alarm_rate
+binary,LogReg,0.9360,0.9230,0.9344,0.9901,0.1791
+binary,DecisionTree,0.9484,0.9408,0.9485,0.9614,0.0792
+binary,RandomForest,0.9611,0.9549,0.9609,0.9792,0.0774
+binary,HistGB,0.9572,0.9503,0.9570,0.9770,0.0848
+binary,HistGB-balanced,0.9476,0.9408,0.9480,0.9437,0.0443
+binary,XGBoost,0.9612,0.9551,0.9611,0.9784,0.0753
+multiclass,LogReg,0.7622,0.4055,0.7448,0.9804,0.1600
+multiclass,DecisionTree,0.8044,0.5995,0.8005,0.9627,0.0771
+multiclass,RandomForest,0.8256,0.5879,0.8172,0.9745,0.0680
+multiclass,HistGB,0.8241,0.5499,0.8006,0.9703,0.0871
+multiclass,HistGB-balanced,0.7674,0.6072,0.7945,0.9977,0.1772
+multiclass,XGBoost,0.8372,0.6202,0.8211,0.9752,0.0663

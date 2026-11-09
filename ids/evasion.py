@@ -166,11 +166,11 @@ def _rewrites(fitted: dict, binary: Split, train: pd.DataFrame, rule, types: np.
 def _sweep(fitted: dict, binary: Split, attack: np.ndarray, rule) -> list[dict]:
     """Detection of the all-feature binary models for every possible source TTL, 0-255, on attack flows."""
     X, rows = binary.X_test.astype(float)[attack], []
-    every = np.ones(len(X), bool)
+    every, seen = np.ones(len(X), bool), set(binary.X_train["sttl"].astype(int))
     for name in BINARY_MODELS:
         for value in range(256):
             flagged = _flagged(fitted[(name, "all")], rewrite(X, every, value, rule))
-            rows.append({"model": name, "ttl": value, "detection": _rate(flagged)})
+            rows.append({"model": name, "ttl": value, "in_train": value in seen, "detection": _rate(flagged)})
     return rows
 
 

@@ -12,6 +12,10 @@ from string import Template
 
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).parent))  # so `import slide_rigor` works however this file is loaded
+import slide_rigor as rigor  # noqa: E402
+from slide_rigor import f3, pct, rare_classes, table, zero_day  # noqa: E402
+
 TEMPLATE = Path(__file__).with_name("slide_content_template.md")
 METHOD = {
     "anova_f": "ANOVA F-test",
@@ -20,33 +24,24 @@ METHOD = {
 }
 VARIANTS = {
     "base": "XGBoost baseline",
-    "+prior shift": "+ prior shift (no labels)",
+    "+global shift": "+ global prior shift, uncalibrated (no labels)",
+    "+calibrated shift": "+ global prior shift, calibrated (no labels)",
+    "+group shift": "+ group prior shift, calibrated (no labels)",
     "+class bias": "+ rare-class bias (no labels)",
-    "+prior shift +class bias": "+ prior shift + rare-class bias (no labels)",
-    "+feedback": "+ analyst feedback (1,000 labels)",
-    "+feedback +prior shift": "+ analyst feedback + prior shift",
-    "+feedback +prior shift +class bias": "+ analyst feedback + prior shift + rare-class bias",
+    "+group shift +class bias": "+ group shift + rare-class bias (no labels)",
+    "+feedback": "+ analyst feedback",
+    "+feedback +group shift": "+ analyst feedback + group shift",
+    "+feedback +group shift +class bias": "+ analyst feedback + group shift + rare-class bias",
+    "+random feedback": "control: random analyst labels instead",
 }
-FINAL = "+feedback +prior shift +class bias"
-
-
-def pct(value: float, digits: int = 1) -> str:
-    return f"{100 * value:.{digits}f}%"
-
-
-def f3(value: float) -> str:
-    return f"{value:.3f}"
-
-
-def table(header: list[str], rows: list[list[str]]) -> str:
-    align = ["---"] + ["---:"] * (len(header) - 1)
-    lines = [header, align, *rows]
-    return "\n".join("| " + " | ".join(str(cell) for cell in line) + " |" for line in lines)
+FINAL = "+feedback +group shift +class bias"
+LABEL_FREE = "+group shift +class bias"
 
 
 def scores(b: pd.Series, m: pd.Series) -> list[str]:
-    """Binary accuracy and false alarms (b), then 10-class accuracy and macro-F1 (m)."""
-    return [pct(b["accuracy"], 2), pct(b["false_alarm_rate"]), pct(m["accuracy"], 2), f3(m["macro_f1"])]
+    """Binary accuracy, false alarms and detection (b), then 10-class accuracy and macro-F1 (m)."""
+    binary = [pct(b["accuracy"], 2), pct(b["false_alarm_rate"]), pct(b["detection_rate"])]
+    return [*binary, pct(m["accuracy"], 2), f3(m["macro_f1"])]
 
 
 def dataset(counts: pd.DataFrame) -> dict:
@@ -64,7 +59,8 @@ def baselines(res: pd.DataFrame) -> dict:
     rows = []
     for model in base.loc["binary"].index:
         rows.append([model, *scores(base.loc[("binary", model)], base.loc[("multiclass", model)])])
-    header = ["Model", "Binary accuracy", "Binary false alarms", "10-class accuracy", "10-class macro-F1"]
+    header = ["Model", "Binary accuracy", "Binary false alarms", "Binary detection"]
+    header += ["10-class accuracy", "10-class macro-F1"]
     xgb_b, xgb_m = base.loc[("binary", "XGBoost")], base.loc[("multiclass", "XGBoost")]
     return {
         "baseline_table": table(header, rows),
@@ -72,6 +68,8 @@ def baselines(res: pd.DataFrame) -> dict:
         "xgb_b_far": pct(xgb_b["false_alarm_rate"]),
         "xgb_m_f1": f3(xgb_m["macro_f1"]),
         "hgb_plain_b_far": pct(base.loc[("binary", "HistGB"), "false_alarm_rate"]),
+        "hgb_plain_b_dr": pct(base.loc[("binary", "HistGB"), "detection_rate"]),
+        "hgb_b_dr": pct(base.loc[("binary", "HistGB-balanced"), "detection_rate"]),
         "hgb_b_acc": pct(base.loc[("binary", "HistGB-balanced"), "accuracy"], 2),
         "hgb_b_far": pct(base.loc[("binary", "HistGB-balanced"), "false_alarm_rate"]),
         "hgb_m_far": pct(base.loc[("multiclass", "HistGB-balanced"), "false_alarm_rate"]),
@@ -79,18 +77,23 @@ def baselines(res: pd.DataFrame) -> dict:
 
 
 def ladder(improvement: pd.DataFrame, curve: pd.DataFrame, n_test: int) -> dict:
-    lad = improvement.set_index(["task", "variant"])
+    lad = improvement[improvement["features"] == "all"].set_index(["task", "variant"])
     rows = []
     for key, name in VARIANTS.items():
         b, m = lad.loc[("binary", key)], lad.loc[("multiclass", key)]
         rows.append([name, *scores(b, m), pct(m["false_alarm_rate"])])
-    header = ["Variant", "Binary accuracy", "Binary false alarms", "10-class accuracy", "10-class macro-F1"]
-    labels = int(improvement["labels_used"].iloc[0])
+    header = ["Variant", "Binary accuracy", "Binary false alarms", "Binary detection"]
+    header += ["10-class accuracy", "10-class macro-F1"]
+    curve = curve[curve["features"] == "all"]
+    labels = int(improvement["labels_per_fold"].iloc[0])
+    total = int(improvement["labels_total"].iloc[0])
+    no_ttl = improvement[improvement["features"] == "no_ttl"].set_index(["task", "variant"])
     out = {
         "ladder_table": table([*header, "10-class false alarms"], rows),
         "eval_rows": f"{int(improvement['eval_rows'].iloc[0]):,}",
         "labels_used": f"{labels:,}",
-        "label_share": pct(labels / n_test),
+        "labels_total": f"{total:,}",
+        "label_share": pct(total / n_test),
         "curve_points": " → ".join(pct(v) for v in curve[curve["task"] == "binary"]["false_alarm_rate"]),
     }
     for task, t in (("binary", "b"), ("multiclass", "m")):
@@ -98,6 +101,16 @@ def ladder(improvement: pd.DataFrame, curve: pd.DataFrame, n_test: int) -> dict:
         out |= {f"{t}_base_acc": pct(base["accuracy"], 2), f"{t}_base_far": pct(base["false_alarm_rate"])}
         out |= {f"{t}_base_f1": f3(base["macro_f1"]), f"{t}_fb_f1": f3(final["macro_f1"])}
         out |= {f"{t}_fb_acc": pct(final["accuracy"], 2), f"{t}_fb_far": pct(final["false_alarm_rate"])}
+        free = lad.loc[(task, LABEL_FREE)]
+        out |= {f"{t}_lf_f1": f3(free["macro_f1"]), f"{t}_lf_far": pct(free["false_alarm_rate"])}
+        out |= {f"{t}_lf_dr": pct(free["detection_rate"]), f"{t}_fb_dr": pct(final["detection_rate"])}
+        out[f"{t}_base_dr"] = pct(base["detection_rate"])
+        for key, name in (("nt_lf", LABEL_FREE), ("nt_fb", FINAL)):
+            row = no_ttl.loc[(task, name)]
+            out |= {f"{t}_{key}_f1": f3(row["macro_f1"]), f"{t}_{key}_far": pct(row["false_alarm_rate"])}
+            out[f"{t}_{key}_dr"] = pct(row["detection_rate"])
+        out[f"{t}_rand_far"] = pct(lad.loc[(task, "+random feedback"), "false_alarm_rate"])
+        out[f"{t}_rand_f1"] = f3(lad.loc[(task, "+random feedback"), "macro_f1"])
     cut = 1 - lad.loc[("binary", FINAL), "false_alarm_rate"] / lad.loc[("binary", "base"), "false_alarm_rate"]
     return out | {"b_far_cut": pct(cut, 0)}
 
@@ -132,10 +145,12 @@ def ceiling(ceil: pd.DataFrame, f1: pd.DataFrame) -> dict:
 def sweep(rows: pd.DataFrame, attr: pd.Series) -> dict:
     """Detection in three bands of source TTL: below the attack hosts, at them, and every other value."""
     hosts = [int(v) for v in str(attr["attack_ttls"]).split()]
+    xgb = rows[rows["model"] == "XGBoost"]
     below = rows[rows["ttl"] < min(hosts)].groupby("model")["detection"].max()
     at = rows[rows["ttl"].isin(hosts)].groupby("model")["detection"].min()
     rest = rows[(rows["ttl"] > min(hosts)) & ~rows["ttl"].isin(hosts)].groupby("model")["detection"]
     out = {"sweep_cut": min(hosts), "sweep_below": min(hosts) - 1}
+    out |= {"sweep_seen": int(xgb["in_train"].sum()), "sweep_levels": int(xgb["detection"].nunique())}
     for model, key in (("XGBoost", "xgb"), ("HistGB-balanced", "hgb")):
         out |= {f"sweep_{key}_max": pct(below[model], 2), f"sweep_{key}_hosts": pct(at[model])}
         span = f"{pct(rest.min()[model])} to {pct(rest.max()[model])}"
@@ -212,13 +227,15 @@ def diagnosis(diag: pd.Series, ttl: pd.DataFrame) -> dict:
         "fa_read_as": diag["fa_read_as"],
         "fa_read_share": pct(diag["fa_read_as_share"], 0),
         "fa_nb": pct(diag["fa_train_neighbour_attack_share"], 0),
+        "oof_far_hosts": pct(diag["oof_far_attack_ttl"]),
+        "test_far_hosts": pct(diag["test_far_attack_ttl"]),
         "ok_nb": pct(diag["ok_train_neighbour_attack_share"], 0),
     }
 
 
 def selection(res: pd.DataFrame, rank: pd.DataFrame) -> dict:
     """Smallest k whose 10-class macro-F1 is within 0.01 of the weakest all-feature run."""
-    sel = res[(res["task"] == "multiclass") & (res["selection"] != "none")]
+    sel = res[(res["task"] == "multiclass") & res["selection"].isin(METHOD)]
     full = sel[sel["n_features"] == sel["n_features"].max()]
     lo = full["macro_f1"].min()
     best = (
@@ -228,7 +245,12 @@ def selection(res: pd.DataFrame, rank: pd.DataFrame) -> dict:
     )
     k = int(best["n_features"])
     same_k = sel[sel["n_features"] == k].set_index("selection")["macro_f1"]
+    binary = res[(res["task"] == "binary") & (res["selection"] == best["selection"])].set_index("n_features")
     return {
+        "fs_b_far": pct(binary.loc[k, "false_alarm_rate"]),
+        "fs_b_acc": pct(binary.loc[k, "accuracy"], 2),
+        "fs_b_far_full": pct(binary["false_alarm_rate"].loc[binary.index.max()]),
+        "fs_b_acc_full": pct(binary["accuracy"].loc[binary.index.max()], 2),
         "fs_k": k,
         "fs_n_full": int(sel["n_features"].max()),
         "fs_method": METHOD[best["selection"]],
@@ -241,34 +263,6 @@ def selection(res: pd.DataFrame, rank: pd.DataFrame) -> dict:
         "fs_k_all": " · ".join(f"{METHOD[m]} {f3(f)}" for m, f in same_k.items()),
         "fs_top": ", ".join(f"`{f}`" for f in rank[best["selection"]].head(k)),
         "anova_top": ", ".join(f"`{f}`" for f in rank["anova_f"].head(k)),
-    }
-
-
-def rare_classes(gain: pd.DataFrame) -> dict:
-    rows = [[c, f3(r["base"]), f3(r["final"])] for c, r in gain.sort_values("base").iterrows()]
-    out = {"gain_table": table(["Class", "Baseline recall", "Final recall"], rows)}
-    for c, r in gain.iterrows():
-        out |= {f"g_{c}_base": f3(r["base"]), f"g_{c}_final": f3(r["final"])}
-    return out
-
-
-def zero_day(zero: pd.DataFrame) -> dict:
-    zero = zero.sort_values("detection_unseen")
-    header = [
-        "Attack type held out",
-        "Test flows",
-        "Detected when seen in training",
-        "Detected when never seen",
-    ]
-    rows = [
-        [r["held_out"], f"{int(r['test_rows']):,}", pct(r["detection_seen"]), pct(r["detection_unseen"])]
-        for _, r in zero.iterrows()
-    ]
-    return {
-        "zero_table": table(header, rows),
-        "zero_n_high": int((zero["detection_unseen"] >= 0.9).sum()),
-        "zero_worst": zero.iloc[0]["held_out"],
-        "zero_worst_v": pct(zero.iloc[0]["detection_unseen"]),
     }
 
 
@@ -285,6 +279,13 @@ def values(results: Path) -> dict:
     values |= diagnosis(read("diagnosis").iloc[0], read("ttl_shift"))
     values |= selection(res, read("ranking_multiclass", index_col=0))
     values |= rare_classes(read("recall_gain_multiclass", index_col=0))
+    values |= rigor.bootstrap(read("bootstrap")) | rigor.seeds(read("ladder_seeds"))
+    values |= rigor.estimates(read("em_estimates")) | rigor.groups(read("group_sensitivity"))
+    values |= rigor.choices(read("model_choice"), read("feedback_choice")) | rigor.trivial(res)
+    values |= rigor.like_for_like(read("improvement"), VARIANTS) | rigor.ttl_note(values["fs_top"])
+    values |= rigor.host_mix(read("ttl_shift"), attribution, counts) | rigor.stability(
+        read("ranking_stability")
+    )
     return values | zero_day(read("zero_day"))
 
 

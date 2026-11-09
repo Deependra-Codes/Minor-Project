@@ -86,17 +86,18 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 
 ## Slide 7: Methodology
 
-- **Title:** One pipeline that never sees a test label
+- **Title:** One pipeline, scored on flows it never read
 - **Figure:** `docs/assets/pipeline.png`
 - **Steps:**
   1. Load the official CSVs; drop the row id; encode protocol, service and state
-  2. Train XGBoost on all 42 features; keep 5-fold out-of-fold predictions on the training file
-  3. Rare-class bias: one offset per class, tuned on the out-of-fold predictions to maximise macro-F1
-  4. Prior shift: EM estimates the attack share of the unlabelled test traffic and re-weights the model's probabilities
-  5. Analyst feedback: 5 rounds, each labelling the 200 flows the model is least sure about, then retraining
-  6. Score once, on the test flows nobody labelled
+  2. Choose the model on a 20% hold-out of the training file: $m_val_best (10-class macro-F1 $m_val_f1, next $m_val_next)
+  3. Keep 5-fold out-of-fold predictions and calibrate them: one temperature, one bias per class
+  4. Group prior shift: a shallow tree on training labels defines 8 groups, and EM estimates each group's attack share from unlabelled test flows
+  5. Rare-class bias: one offset per class, tuned on out-of-fold predictions reweighted to the estimated traffic mix
+  6. Analyst feedback: 5 rounds of 200 flows, with query rule and weight chosen by simulation inside the training file
+  7. Cross-fit scoring: the test file is cut into two random halves, and each half is scored by a pipeline that took its labels and traffic estimate from the other half
 
-**Speaker notes:** Steps 3 and 4 use no test labels. Step 4 reads only unlabelled test traffic, as a deployed detector would read live traffic. Step 5 is the one place a person helps, and we count every label.
+**Speaker notes:** Steps 2 to 5 use no test label: step 4 reads only unlabelled flows from the other half, as a deployed detector reads earlier traffic. Step 6 is the one place a person helps, and we count every label. Step 7 means no flow is scored by anything that read it, and every variant is scored on all $eval_rows test flows.
 
 ---
 
@@ -110,7 +111,8 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
   - Detection rate = TP / (TP + FN): the share of attacks caught
   - False-alarm rate = FP / (FP + TN): the share of normal flows flagged
   - Macro-F1 = mean of the per-class F1 scores: every class counts equally
-- **Reproducibility:** fixed seed 42 · one command · a pytest suite · CPU only
+  - AUC, and false alarms at the baseline's detection rate: these separate a better detector from a moved threshold
+- **Reproducibility:** fixed seed 42 · $n_seeds cross-fit splits · paired bootstrap · exact library versions in `requirements.lock` · one command · a pytest suite · CPU only
 
 **Speaker notes:** Attack is the positive class. We report macro-F1 because it gives Worms the same weight as Normal.
 
@@ -127,7 +129,7 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
   - Worms is different: rare, but almost never identical to another class
 - **Figure:** `results/conflict.png`
 
-**Speaker notes:** We computed the best possible classifier: it answers each group of identical flows with the group's majority label. Even that classifier tops out at $ceil_m_acc accuracy. Its macro-F1 is only $ceil_m_f1_majority, because it maximises accuracy, not macro-F1: the best macro-F1 any classifier can reach lies between $ceil_m_f1_lo and $ceil_m_f1_hi. An earlier draft of this project wrongly called $ceil_m_f1_majority the ceiling. Binary detection has no such limit: its ceiling is $ceil_b_acc.
+**Speaker notes:** We computed the best possible classifier: it answers each group of identical flows with the group's majority label. Even that classifier tops out at $ceil_m_acc accuracy. Its macro-F1 is only $ceil_m_f1_majority, because it maximises accuracy, not macro-F1: the best macro-F1 any classifier can reach lies between $ceil_m_f1_lo and $ceil_m_f1_hi. Binary detection has no such limit: its ceiling is $ceil_b_acc.
 
 ---
 
@@ -149,7 +151,7 @@ $budget_table
 
 ## Slide 11: Finding 2: why the false alarms happen
 
-- **Title:** The detector learned the testbed, and the traffic mix moved
+- **Title:** The detector learned the testbed, and normal traffic changed
 - **Table:**
 
 $ttl_table
@@ -158,9 +160,11 @@ $ttl_table
   - Source TTL is set by the sending host's operating system and network path, not by the attack; yet two of our three selection methods rank it the most useful feature for attack detection
   - Of $normal_count normal test flows, $fa_count are flagged; $fa_read_share of those are read as $fa_read_as
   - Among the 10 nearest training flows of each false alarm, $fa_nb are attacks; for correctly passed normal flows, $ok_nb
+  - Attack-host TTLs ($attack_ttls) carry $host_attack_test of test attacks, but also $host_normal_test of test normal flows, against $host_normal_train in training
+  - The same model flags $oof_far_hosts of normal flows on those TTLs in held-out training data, and $test_far_hosts on the test file
 - **Takeaway:** most false alarms sit where the training file itself says "attack"
 
-**Speaker notes:** This is why a better classifier alone cannot remove these false alarms. The training data labels that region of feature space as attack, while the test data labels it normal. Fixing it needs either the new traffic mix (prior shift) or new labels (analyst feedback).
+**Speaker notes:** A better classifier alone cannot remove these false alarms: the training data labels that region of feature space as attack, while the test data labels much of it normal. Nor is it only a change in the traffic mix. A fixed rule's false-alarm rate on a group does not change when only the class mix changes, yet ours rises from $oof_far_hosts to $test_far_hosts, so the normal traffic itself differs between the files.
 
 ---
 
@@ -170,16 +174,16 @@ $ttl_table
 - **Figure:** `results/ttl_sweep.png`
 - **Points:**
   - Rewriting the source TTL of every attack flow to $ttl_mode, the TTL of $ttl_mode_share of normal training flows, drops XGBoost detection from $xgb_clean_dr to $xgb_mode_dr, and class-balanced HistGB from $hgb_clean_dr to $hgb_mode_dr; no attack type stays above $mode_max_type
-  - It is not about one value. The sweep over all 256 source TTLs shows three bands:
+  - The sweep over all 256 source TTLs reads the model's split points: only $sweep_seen TTL values occur in training, and detection takes just $sweep_levels distinct values, in three bands:
     - every TTL from 0 to $sweep_below: at most $sweep_xgb_max of attacks detected (XGBoost), $sweep_hgb_max (HistGB)
     - the testbed's own attack TTLs ($attack_ttls): at least $sweep_xgb_hosts (XGBoost), $sweep_hgb_hosts (HistGB)
     - every other TTL above $sweep_cut: $sweep_xgb_rest (XGBoost), $sweep_hgb_rest (HistGB)
   - So the all-feature models lean on which TTLs the testbed's attack machines used: the 39 other features, left untouched by the rewrite, detect $nottl_dr of attacks on their own (slide 15)
   - The other normal TTLs from the same training rule: $ttl_other
   - Source TTL is the top pro-attack feature for $fa_sttl_share of the $fa_count false alarms; $fa_host_share of them carry an attack-host TTL ($attack_ttls)
-- **Footnote:** feature-space simulation: recorded flows are edited, no traffic is regenerated; an attacker sets the initial TTL, while the TTL seen at a sensor also depends on the hop count. `ct_state_ttl`, which UNSW-NB15 derives from the connection state and both TTLs, is re-derived after every edit by a rule learned from the training file (it reproduces $ct_match of the test file's values), so every edited flow is one the feature extractor could produce
+- **Footnote:** feature-space simulation: recorded flows are edited, no traffic is regenerated; an attacker sets the initial TTL, while the TTL seen at a sensor also depends on the hop count. `ct_state_ttl`, which UNSW-NB15 derives from the connection state and both TTLs, is re-derived after every edit by a rule learned from the training file (it reproduces $ct_match of the test file's values). For TTL values absent from training the rule extrapolates and cannot be checked; $ttl_mode is not one of them
 
-**Speaker notes:** Flood et al. (EuroS&P 2024) report that UNSW-NB15's gap between benign and attack traffic comes partly from the TTL and protocol choices in its design; we could not access their full text, so we claim only our own measurements. What we add is the size of the effect on a real detector: one byte the attacker controls hides almost every attack, and the same byte drives the false alarms of slide 11.
+**Speaker notes:** This evasion is not new. Flood et al. (EuroS&P 2024) report that Protocol and TTL alone separate UNSW-NB15's classes with 98% accuracy, and they build a trivial heuristic attack with perfect adversarial accuracy on it. On the official split a model given only the source TTL reaches $ttl_acc accuracy, at $ttl_dr detection and $ttl_far false alarms. What we add is the size of the effect on a strong detector, the measured cost of removing TTL, and the link to the false alarms of slide 11.
 
 ---
 
@@ -191,30 +195,33 @@ $ttl_table
 $baseline_table
 
 - **Points:**
-  - Binary: class-balanced HistGB is best, with $hgb_b_acc accuracy and $hgb_b_far false alarms, and no labels at all
-  - 10-class: XGBoost has the best macro-F1 ($xgb_m_f1), so it is the base for the rest of the project; class balancing there raises false alarms to $hgb_m_far
+  - Binary: class balancing cuts HistGB's false alarms from $hgb_plain_b_far to $hgb_b_far, and detection from $hgb_plain_b_dr to $hgb_b_dr; no labels needed
+  - XGBoost is the base for the rest of the project because it wins on a hold-out of the training file (10-class macro-F1 $m_val_f1, next $m_val_next), not because of test scores; class balancing raises 10-class false alarms to $hgb_m_far
+  - Bar to clear: a model given only the source TTL detects $ttl_dr of attacks at $ttl_far false alarms
 
-**Speaker notes:** Class balancing makes a model assume a 50/50 traffic mix. The test file is $attack_test attack, far closer to 50/50 than the training file's $attack_train. That single change removes more false alarms than any change of model, which is strong evidence for Finding 2: the traffic mix, not the model, drives the false alarms.
+**Speaker notes:** Class balancing makes a model assume a 50/50 traffic mix, which moves its decision threshold: false alarms fall, and detection falls with them. It is the same trade the label-free steps make on slide 16, so we compare methods at matched detection there.
 
 ---
 
 ## Slide 14: Results 2: feature selection
 
-- **Title:** $fs_k features do the work of $fs_n_full
+- **Title:** $fs_k features come close to $fs_n_full for 10-class, not for binary
 - **Points:**
   - Top $fs_k features by $fs_method: 10-class macro-F1 $fs_k_f1, accuracy $fs_k_acc
   - All $fs_n_full features: macro-F1 $full_f1_lo to $full_f1_hi, accuracy $full_acc_lo to $full_acc_hi (the spread comes from feature order alone)
-  - The $fs_k features: $fs_top. All describe flow size and rate; none is a TTL field
+  - The $fs_k features: $fs_top. $fs_ttl_note
+  - Binary, same $fs_k features: false alarms $fs_b_far against $fs_b_far_full with all $fs_n_full, accuracy $fs_b_acc against $fs_b_acc_full
+  - Rankings use all 175,341 training rows; their top-5 sets are stable across 20 training subsamples (Nogueira stability: $stab_k5)
   - At $fs_k features the method matters: $fs_k_all
 - **Figure:** `results/selection_multiclass.png`
 
-**Speaker notes:** Fewer features mean less to collect per flow and a model that is easier to explain. ANOVA's top $fs_k are all connection counters ($anova_top), which carry little on their own; mutual information picks features that are informative individually.
+**Speaker notes:** Fewer features mean less to collect per flow and a model that is easier to explain. ANOVA's top $fs_k: $anova_top. We pick the smallest feature count within 0.01 macro-F1 of the weakest all-feature run, and that comparison is itself made on the test file, so treat it as description, not a tuned choice.
 
 ---
 
 ## Slide 15: Results 2b: feature selection for robustness
 
-- **Title:** Dropping three TTL fields buys robustness, not fewer false alarms
+- **Title:** Dropping three TTL fields removes the evasion at little cost
 - **Table (binary XGBoost unless stated, full test file):**
 
 $robust_table
@@ -223,24 +230,30 @@ $robust_table
   - Without the three TTL fields the detector is immune to the TTL rewrite by construction; the forgery rows show what an attacker would have to forge instead
   - False alarms do not fall ($far_all with TTL, $far_nottl without): the other 39 features still recognise the testbed's attack hosts (AUC $proxy_auc)
   - Without TTL, $far_nottl_hosts of normal flows that carry an attack-host TTL are flagged, against $far_nottl_rest of the other normal flows
+  - After adaptation and analyst feedback the 39-feature pipeline reaches binary false alarms $b_nt_fb_far at detection $b_nt_fb_dr and 10-class macro-F1 $m_nt_fb_f1, against $b_fb_far, $b_fb_dr and $m_fb_f1 with all 42 features
 
-**Speaker notes:** Feature selection is usually judged on accuracy alone. Here the question is what an attacker can forge. Removing TTL costs little and removes the one-byte evasion, but it does not remove the false alarms, because the testbed's fingerprint is spread across many features. Like the baseline table, this table scores all 82,332 test flows; the improvement ladder scores only the $eval_rows flows no analyst labelled, which is why the same XGBoost baseline reads $far_all here and $b_base_far there.
+**Speaker notes:** Feature selection is usually judged on accuracy alone. Here the question is what an attacker can forge. Removing TTL costs little and removes the one-byte evasion, but it does not remove the false alarms by itself, because the testbed's fingerprint is spread across many features. The robustness claim is limited to this rewrite: a sender also controls other fields, as the forgery rows show.
 
 ---
 
 ## Slide 16: Results 3: the improvement
 
-- **Title:** False alarms down, macro-F1 up
-- **Table (scored on the $eval_rows test flows no analyst labelled):**
+- **Title:** Analyst labels improve the detector; label-free steps move its threshold
+- **Table (all $eval_rows test flows, each scored by a pipeline that never read it):**
 
 $ladder_table
 
-- **Headline, 10-class:** macro-F1 $m_base_f1 → $m_fb_f1, false alarms $m_base_far → $m_fb_far, accuracy $m_base_acc → $m_fb_acc
-- **Headline, binary:** false alarms $b_base_far → $b_fb_far ($b_far_cut fewer), accuracy $b_base_acc → $b_fb_acc
-- Cost: $labels_used analyst labels, $label_share of the test traffic
+- **Table (same variants, threshold-free):**
+
+$roc_table
+
+- **Final, 10-class (mean of $n_seeds cross-fit splits):** macro-F1 $m_base_f1 → $m_seed_f1, false alarms $m_base_far → $m_seed_far
+- **Final, binary (mean of $n_seeds splits):** false alarms $b_base_far → $b_seed_far, detection $b_base_dr → $b_seed_dr
+- **No labels at all (mean of $n_seeds splits):** binary false alarms $b_lf_seed_far at detection $b_lf_seed_dr; 10-class macro-F1 $m_lf_seed_f1
+- **Cost:** $labels_used analyst labels per half, $labels_total in all, $label_share of the test file
 - **Figure:** `results/feedback.png`
 
-**Speaker notes:** The label-free steps already raise macro-F1 and cut false alarms. Analyst feedback brings the biggest cut in false alarms and the biggest gain in accuracy, because each round asks about the flows the model is least sure of; the rare-class bias brings the biggest gain in macro-F1. Binary false alarms by round: $curve_points. In binary the rare-class bias settles at zero and changes nothing, and the class-balanced model from slide 13 remains the best binary detector without labels.
+**Speaker notes:** Read the second table first. Prior shift and class bias leave the AUC where it was, and at the baseline's detection they do not reduce false alarms: binary $b_base_far_m at baseline, $b_lf_far_m after them. They choose a different point on the same curve. Analyst labels raise the AUC from $b_base_auc to $b_fbo_auc and cut false alarms at matched detection to $b_fbo_far_m, and the random-label control shows the choice of flows matters: at matched detection, $b_rand_far_m false alarms with random labels against $b_fbo_far_m. Binary false alarms by round, labels only: $curve_points. Query rule and weight came from the training-file simulation: $b_fb_strategy at weight $b_fb_weight for binary, $m_fb_strategy at weight $m_fb_weight for 10-class. Even the true group shares would only reach $b_oracle_far false alarms at $b_oracle_dr detection.
 
 ---
 
@@ -253,52 +266,76 @@ $gain_table
 
 - **Figure:** `results/recall_gain_multiclass.png`
 
-**Speaker notes:** Worms rises from $g_Worms_base to $g_Worms_final, Analysis from $g_Analysis_base to $g_Analysis_final, DoS from $g_DoS_base to $g_DoS_final. Exploits falls from $g_Exploits_base to $g_Exploits_final: with identical twins across classes (slide 9), raising some classes' recall must lower others'. Backdoor stays low ($g_Backdoor_final), as the ceiling predicts.
+**Speaker notes:** Worms rises from $g_Worms_base to $g_Worms_final, DoS from $g_DoS_base to $g_DoS_final. Exploits falls from $g_Exploits_base to $g_Exploits_final: with identical twins across classes (slide 9), raising some classes' recall must lower others'. Analysis ($g_Analysis_base to $g_Analysis_final) and Backdoor ($g_Backdoor_base to $g_Backdoor_final) trade recall: about 90% of their flows are twins, so these two values are not stable. Worms has only $worms_test test flows.
 
 ---
 
-## Slide 18: Results 5: zero-day attacks
+## Slide 18: Results 5: never-seen attack types
 
-- **Title:** Most attack types are caught even when never seen
-- **Table (binary detector, one attack type removed from training each time):**
+- **Title:** Never-seen attacks are flagged, and the controls set the limit
+- **Table (binary HistGB, one attack type removed from training each time):**
 
 $zero_table
 
-- **Point:** $zero_n_high of 9 attack types are still detected at 90% or more without a single training example; the hardest is $zero_worst ($zero_worst_v)
+- **Points:**
+  - $zero_n_high of 9 held-out attack types are still detected at 90% or more, but those detectors also flag up to $zero_far_hi of normal flows
+  - A rule that reads only the TTL scores AUC 0.5 inside one TTL value. Against normal flows on the same attack-host TTL, held-out attacks score AUC $zero_auc_lo to $zero_auc_hi, so the detectors use more than the TTL
+  - Without TTL fields, $zero_nt_high of 9 types stay at 90% or more; the hardest type with TTL is $zero_worst ($zero_worst_v, with $zero_worst_far false alarms)
+- **Footnote:** a TTL value is not a host; the files hold no addresses, so what remains may still include other traits of the testbed
 - **Figure:** `results/zero_day.png` · concept: `docs/assets/zero_day.png`
 
-**Speaker notes:** This is the dynamic-detection test. A detector that only memorised attack signatures would fail here. Most types are still flagged, because they behave unlike normal traffic. Fuzzers is the exception, and it is also what the false alarms are read as (slide 11): it is the attack that looks most like normal traffic.
+**Speaker notes:** We do not claim zero-day detection in general. Flood et al. conclude that, "without modification, UNSW NB15 is unsuitable for evaluating the ability of classifiers to generalise between attack categories." What we can say is narrower: the held-out types are separated from normal flows that share their TTL, which a TTL rule alone cannot do. When $zero_worst is held out, both its detection and the false alarms collapse together, which matches slide 11: those false alarms are read as $fa_read_as.
 
 ---
 
-## Slide 19: Conclusion
+## Slide 19: Results 6: how sure are these numbers
+
+- **Title:** Every headline gain has an interval and a seed range
+- **Table (change from the XGBoost baseline; paired bootstrap, 10,000 class-stratified resamples, family-wise over 24 comparisons):**
+
+$boot_table
+
+- **Across $n_seeds random cross-fit splits (final pipeline):** binary false alarms $b_seed_far · 10-class macro-F1 $m_seed_f1 · 10-class false alarms $m_seed_far
+- **EM estimates of the test attack share:** training $em_train · uncalibrated $em_plain · calibrated $em_cal · per group $em_group · true value $em_true
+- **Group count (no labels, full ladder uses 8, fixed in advance):**
+
+$group_table
+
+**Speaker notes:** The bootstrap covers the sampling of test flows, and the seed range covers our own random splits. 10-class false alarms move more across splits than the bootstrap suggests, so quote the range. The ladder on slide 16 is one of these splits. EM stops well short of the true attack share, consistent with normal flows in the test file looking more attack-like than in training. Results change with the number of groups, which is why we show every value we tried.
+
+---
+
+## Slide 20: Conclusion
 
 - **Title:** What this project shows
-- The traffic mix drives the false alarms: class balancing alone cuts HistGB's binary false alarms from $hgb_plain_b_far to $hgb_b_far, with no labels
-- Some classes have a hard ceiling: no model passes $ceil_m_acc 10-class accuracy or about $ceil_m_f1_hi macro-F1, and Analysis and Backdoor are capped near F1 $cap_Analysis
-- One header byte decides most verdicts: rewriting the source TTL hides all but $xgb_mode_dr of attacks from XGBoost; a 39-feature detector without TTL resists it at little cost
-- Final 10-class system: macro-F1 $m_base_f1 → $m_fb_f1, Worms recall $g_Worms_base → $g_Worms_final, false alarms $m_base_far → $m_fb_far
-- $fs_k flow-size and rate features carry almost all the signal of $fs_n_full
+- Analyst labels are the one step that improves the detector itself: binary AUC $b_base_auc → $b_fbo_auc, false alarms at the baseline's detection $b_base_far_m → $b_fbo_far_m; label-free steps only move the threshold
+- False alarms are more than a traffic-mix change: on attack-host TTLs the same model flags $oof_far_hosts of normal flows in training data and $test_far_hosts in the test file
+- Some classes have a hard ceiling: no model passes $ceil_m_acc 10-class accuracy or about $ceil_m_f1_hi macro-F1, and Analysis and Backdoor are capped near F1 $cap_Analysis and $cap_Backdoor
+- One header byte decides most verdicts: rewriting the source TTL hides all but $xgb_mode_dr of attacks from XGBoost; a 39-feature detector resists that rewrite and, after adaptation, reaches 10-class macro-F1 $m_nt_fb_f1
+- Final 10-class system ($n_seeds splits): macro-F1 $m_base_f1 → $m_seed_f1, false alarms $m_base_far → $m_seed_far, Worms recall $g_Worms_base → $g_Worms_final
+- $fs_k features come close to $fs_n_full for 10-class macro-F1, not for binary false alarms
 
-**Speaker notes:** The practical message for a security team: measure the ceiling first, adapt to the traffic you see, and spend analyst time on the flows the model is least sure about.
+**Speaker notes:** The practical message for a security team: measure the ceiling first, check whether a gain survives at matched detection, and spend analyst time on the flows the model is least sure about.
 
 ---
 
-## Slide 20: Limitations and next steps
+## Slide 21: Limitations and next steps
 
 - **Title:** Limitations and next steps
-- One dataset; next is a cross-dataset test, for example CIC-IDS2017
-- Analyst feedback is simulated with the true test labels, and its settings (weight 20, 200 flows per round) were fixed by hand
-- One split and one seed; feature order alone moves 10-class macro-F1 by about ±0.01
+- One dataset, built on a testbed with known artefacts; next is a cross-dataset test, for example CIC-IDS2017
+- Analyst feedback is simulated with the true test labels
+- $n_seeds cross-fit splits only; 10-class false alarms range across them ($m_seed_far)
+- The group count is fixed by hand, and results move with it (slide 19)
+- The idea of grouping came from studying TTL false alarms on the test file. The groups themselves come from training labels, and the earlier TTL rule and round size were also set after looks at the test file
 - The TTL rewrite is a feature-space simulation, and the forgery test changes at most two features without checking that the forged flow still works as an attack
-- Some design choices (the TTL rule, the round size) were made after earlier looks at the test file
-- Next, for the major project: feedback on top of the class-balanced model, a drift alarm on real traffic streams, constrained adversarial flows, and a second dataset such as NSL-KDD or CIC-IDS2017
+- The files hold no addresses or times, so host-held-out and time-ordered tests are impossible, and the test file is sorted into label blocks, so a stream cannot be built from row order
+- Next, for the major project: a second dataset, a drift alarm on real traffic, constrained adversarial flows, and more split seeds
 
 **Speaker notes:** These are honest limits, not hidden ones. Each next step extends the same pipeline.
 
 ---
 
-## Slide 21: References
+## Slide 22: References
 
 1. N. Moustafa and J. Slay, "UNSW-NB15: A comprehensive data set for network intrusion detection systems (UNSW-NB15 network data set)," in *Proc. MilCIS*, 2015.
 2. S. M. Kasongo and Y. Sun, "Performance analysis of intrusion detection systems using a feature selection method on the UNSW-NB15 dataset," *Journal of Big Data*, vol. 7, art. 105, 2020.
@@ -309,10 +346,13 @@ $zero_table
 7. T. Chen and C. Guestrin, "XGBoost: A scalable tree boosting system," in *Proc. ACM SIGKDD*, 2016.
 8. B. Settles, "Active learning literature survey," Computer Sciences Technical Report 1648, University of Wisconsin–Madison, 2009.
 9. R. Flood, G. Engelen, D. Aspinall *et al.*, "Bad design smells in benchmark NIDS datasets," in *Proc. IEEE European Symposium on Security and Privacy (EuroS&P)*, 2024, pp. 658–675.
+10. A. Alexandari, A. Kundaje and A. Shrikumar, "Maximum likelihood with bias-corrected calibration is hard-to-beat at label shift adaptation," in *Proc. ICML*, 2020.
+11. S. Nogueira, K. Sechidis and G. Brown, "On the stability of feature selection algorithms," *Journal of Machine Learning Research*, vol. 18, no. 174, 2018.
+12. D. Arp *et al.*, "Dos and don'ts of machine learning in computer security," in *Proc. USENIX Security*, 2022.
 
 ---
 
-## Slide 22: Thank you
+## Slide 23: Thank you
 
 - **Title:** Thank you
 - Questions and suggestions are welcome
@@ -325,14 +365,22 @@ $zero_table
 
 **Why not deep learning?** The question is which features matter and why the errors happen. Tree ensembles are strong on tabular data, train in minutes on a CPU, and stay explainable.
 
-**Why is class-balanced HistGB so good at binary?** Balancing assumes a 50/50 mix. The test file is $attack_test attack, close to that; the training file is $attack_train. The prior, not the model, is the main cause of the false alarms.
+**Why is class-balanced HistGB so good at binary?** Balancing assumes a 50/50 mix, so it moves the threshold. False alarms fall from $hgb_plain_b_far to $hgb_b_far, and detection falls from $hgb_plain_b_dr to $hgb_b_dr. It is a different operating point, not a better detector.
 
-**Is the prior shift cheating?** No. It reads only unlabelled test features, which a deployed detector sees anyway. Test labels are used once, for scoring.
+**Class-balanced HistGB is almost as good at binary, so why the pipeline?** It reaches $hgb_b_far false alarms at $hgb_b_dr detection with no labels, close to our $b_seed_far at $b_seed_dr. Our clear gain is the 10-class task: macro-F1 $m_seed_f1 against $hgb_m_f1, false alarms $m_seed_far against $hgb_m_far.
 
-**Is the analyst feedback cheating?** It uses $labels_used test labels, which we count and report, and every score excludes those flows. That is how a detector would be maintained in practice.
+**Is the prior shift cheating?** No. EM reads only unlabelled flows from the other half of the test file, and no flow is scored by a pipeline that read it. It does assume batches of earlier traffic exist.
+
+**Is the analyst feedback cheating?** It uses $labels_used test labels per half, $labels_total in all, which we count and report. Labels come from one half and scores from the other, so the scored flows are random, not the easy ones left over. A random-label control is in the table.
 
 **What is the ceiling?** If two flows have identical features but different labels, no model can get both right. Answering each identical group with its majority label gives the best possible score: $ceil_m_acc accuracy for 10 classes.
 
-**Is the TTL finding new?** The TTL artefact in UNSW-NB15 is known (Flood et al., 2024). What we add is the measured evasion on the official split, the attribution of the false alarms, and the measured cost of a detector without TTL.
+**Is the TTL finding new?** No. Flood et al. (2024) report the artefact and a trivial attack on it. We add the measured evasion on the official split, the link to the false alarms, and the measured cost of a detector without TTL.
 
-**What is new here?** A corrected ceiling with a per-class error budget, a one-byte evasion test with its fix, a diagnosis of where the false alarms come from, and two adaptation steps, all under the official protocol.
+**Is the group prior shift a real gain?** No. It lowers false alarms by moving the threshold; AUC does not rise, and at the baseline's detection false alarms do not fall ($b_base_far_m at baseline, $b_lf_far_m after).
+
+**Do you detect zero-day attacks?** Not in general. $zero_n_high of 9 held-out types are flagged, at up to $zero_far_hi false alarms, and Flood et al. call this dataset unsuitable for that claim. Our same-TTL control shows the score is more than a TTL rule.
+
+**Why is 10-class false alarms a range?** It moves with the random split ($m_seed_far), so we quote the mean of $n_seeds splits.
+
+**What is new here?** A corrected ceiling with a per-class error budget, a same-TTL control for held-out attacks, a test of whether each gain survives at matched detection, and cross-fitted adaptation under the official protocol.

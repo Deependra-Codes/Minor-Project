@@ -14,8 +14,10 @@ Engineering rules for this repo. Ruff and pytest enforce most of them. The rest 
 | `ids/metrics.py` | Scores for one prediction | `data` |
 | `ids/selection.py` | Feature ranking methods | `data` |
 | `ids/evasion.py` | TTL-rewrite evasion (with `ct_state_ttl` re-derived), feature-forgery test, TTL attribution, TTL-free detector | `data`, `metrics`, `models`, `plots` |
-| `ids/experiments.py` | The experiments other than evasion; each returns rows and saves its figures | `adapt`, `ceiling`, `data`, `metrics`, `models`, `plots`, `selection` |
-| `ids/run.py` | CLI, experiment order, writing `results/` | `data`, `evasion`, `experiments`, `plots` |
+| `ids/experiments.py` | The experiments other than evasion and the ladder; each returns rows and saves its figures | `ceiling`, `data`, `evasion`, `metrics`, `models`, `plots`, `selection` |
+| `ids/feedback.py` | Analyst feedback rounds, cross-fit halves, the training-only choice of feedback settings | `adapt`, `data`, `metrics`, `models` |
+| `ids/ladder.py` | The cross-fitted improvement ladder: calibration, group prior shift, class bias, feedback, bootstrap | `adapt`, `data`, `feedback`, `metrics`, `models`, `plots` |
+| `ids/run.py` | CLI, experiment order, writing `results/` | `data`, `evasion`, `experiments`, `feedback`, `ladder`, `plots`, `selection` |
 
 `scripts/slide_figures.py` draws the slide visuals that need no results into `docs/assets/`. `scripts/slide_content.py` fills `scripts/slide_content_template.md` from `results/*.csv` into `docs/ppt-content.md`. Neither imports from `ids`.
 
@@ -25,6 +27,7 @@ Imports go downward only. `tests/test_boundaries.py` fails the build on an upwar
 
 - **Official split only.** Train on `UNSW_NB15_training-set.csv`, test on `UNSW_NB15_testing-set.csv`. Never pool and re-split them: random re-splits inflate scores and make the numbers incomparable with the literature.
 - **No step reads a test label.** Encoders, rankings, models and class biases are fitted on train only. The prior shift reads unlabeled test features, as a deployed detector would read live traffic. Test labels are used once, for scoring.
+- **No flow is scored by anything that read it.** The ladder cross-fits two random halves of the test file: labels and the traffic estimate come from one half, scores from the other. `tests/test_ladder.py` corrupts the held labels to prove it.
 - **`id` is never a feature.** It is a row number.
 - **Never stream the test file in row order.** It is sorted into label blocks, so any "stream" built from row order measures the sort, not drift.
 - **An edited flow must be one the feature extractor could produce.** `ct_state_ttl` is derived from `state`, `sttl` and `dttl`; any edit to those re-derives it (`evasion.ct_rule`). Scoring impossible vectors made the TTL sweep overstate detection.

@@ -14,8 +14,10 @@ ALLOWED = {
     "metrics": {"data"},
     "selection": {"data"},
     "evasion": {"data", "metrics", "models", "plots"},
-    "experiments": {"adapt", "ceiling", "data", "metrics", "models", "plots", "selection"},
-    "run": {"data", "evasion", "experiments", "plots"},
+    "experiments": {"ceiling", "data", "evasion", "metrics", "models", "plots", "selection"},
+    "feedback": {"adapt", "data", "metrics", "models"},
+    "ladder": {"adapt", "data", "feedback", "metrics", "models", "plots"},
+    "run": {"data", "evasion", "experiments", "feedback", "ladder", "plots", "selection"},
 }
 
 

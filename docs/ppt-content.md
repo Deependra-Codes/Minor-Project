@@ -86,17 +86,18 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 
 ## Slide 7: Methodology
 
-- **Title:** One pipeline that never sees a test label
+- **Title:** One pipeline, scored on flows it never read
 - **Figure:** `docs/assets/pipeline.png`
 - **Steps:**
   1. Load the official CSVs; drop the row id; encode protocol, service and state
-  2. Train XGBoost on all 42 features; keep 5-fold out-of-fold predictions on the training file
-  3. Rare-class bias: one offset per class, tuned on the out-of-fold predictions to maximise macro-F1
-  4. Prior shift: EM estimates the attack share of the unlabelled test traffic and re-weights the model's probabilities
-  5. Analyst feedback: 5 rounds, each labelling the 200 flows the model is least sure about, then retraining
-  6. Score once, on the test flows nobody labelled
+  2. Choose the model on a 20% hold-out of the training file: XGBoost (10-class macro-F1 0.620, next HistGB-balanced 0.607)
+  3. Keep 5-fold out-of-fold predictions and calibrate them: one temperature, one bias per class
+  4. Group prior shift: a shallow tree on training labels defines 8 groups, and EM estimates each group's attack share from unlabelled test flows
+  5. Rare-class bias: one offset per class, tuned on out-of-fold predictions reweighted to the estimated traffic mix
+  6. Analyst feedback: 5 rounds of 200 flows, with query rule and weight chosen by simulation inside the training file
+  7. Cross-fit scoring: the test file is cut into two random halves, and each half is scored by a pipeline that took its labels and traffic estimate from the other half
 
-**Speaker notes:** Steps 3 and 4 use no test labels. Step 4 reads only unlabelled test traffic, as a deployed detector would read live traffic. Step 5 is the one place a person helps, and we count every label.
+**Speaker notes:** Steps 2 to 5 use no test label: step 4 reads only unlabelled flows from the other half, as a deployed detector reads earlier traffic. Step 6 is the one place a person helps, and we count every label. Step 7 means no flow is scored by anything that read it, and every variant is scored on all 82,332 test flows.
 
 ---
 
@@ -110,7 +111,8 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
   - Detection rate = TP / (TP + FN): the share of attacks caught
   - False-alarm rate = FP / (FP + TN): the share of normal flows flagged
   - Macro-F1 = mean of the per-class F1 scores: every class counts equally
-- **Reproducibility:** fixed seed 42 · one command · a pytest suite · CPU only
+  - AUC, and false alarms at the baseline's detection rate: these separate a better detector from a moved threshold
+- **Reproducibility:** fixed seed 42 · 3 cross-fit splits · paired bootstrap · exact library versions in `requirements.lock` · one command · a pytest suite · CPU only
 
 **Speaker notes:** Attack is the positive class. We report macro-F1 because it gives Worms the same weight as Normal.
 
@@ -127,7 +129,7 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
   - Worms is different: rare, but almost never identical to another class
 - **Figure:** `results/conflict.png`
 
-**Speaker notes:** We computed the best possible classifier: it answers each group of identical flows with the group's majority label. Even that classifier tops out at 93.60% accuracy. Its macro-F1 is only 0.765, because it maximises accuracy, not macro-F1: the best macro-F1 any classifier can reach lies between 0.785 and 0.788. An earlier draft of this project wrongly called 0.765 the ceiling. Binary detection has no such limit: its ceiling is 99.99%.
+**Speaker notes:** We computed the best possible classifier: it answers each group of identical flows with the group's majority label. Even that classifier tops out at 93.60% accuracy. Its macro-F1 is only 0.765, because it maximises accuracy, not macro-F1: the best macro-F1 any classifier can reach lies between 0.785 and 0.788. Binary detection has no such limit: its ceiling is 99.99%.
 
 ---
 
@@ -160,7 +162,7 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 
 ## Slide 11: Finding 2: why the false alarms happen
 
-- **Title:** The detector learned the testbed, and the traffic mix moved
+- **Title:** The detector learned the testbed, and normal traffic changed
 - **Table:**
 
 | Source TTL (sttl) | Attack share in training file | Attack share in test file |
@@ -174,9 +176,11 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
   - Source TTL is set by the sending host's operating system and network path, not by the attack; yet two of our three selection methods rank it the most useful feature for attack detection
   - Of 37,000 normal test flows, 9,693 are flagged; 73% of those are read as Fuzzers
   - Among the 10 nearest training flows of each false alarm, 70% are attacks; for correctly passed normal flows, 10%
+  - Attack-host TTLs (62, 254) carry 99.8% of test attacks, but also 51.8% of test normal flows, against 23.9% in training
+  - The same model flags 31.2% of normal flows on those TTLs in held-out training data, and 50.5% on the test file
 - **Takeaway:** most false alarms sit where the training file itself says "attack"
 
-**Speaker notes:** This is why a better classifier alone cannot remove these false alarms. The training data labels that region of feature space as attack, while the test data labels it normal. Fixing it needs either the new traffic mix (prior shift) or new labels (analyst feedback).
+**Speaker notes:** A better classifier alone cannot remove these false alarms: the training data labels that region of feature space as attack, while the test data labels much of it normal. Nor is it only a change in the traffic mix. A fixed rule's false-alarm rate on a group does not change when only the class mix changes, yet ours rises from 31.2% to 50.5%, so the normal traffic itself differs between the files.
 
 ---
 
@@ -186,16 +190,16 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 - **Figure:** `results/ttl_sweep.png`
 - **Points:**
   - Rewriting the source TTL of every attack flow to 31, the TTL of 70.5% of normal training flows, drops XGBoost detection from 98.2% to 0.23%, and class-balanced HistGB from 96.8% to 0.15%; no attack type stays above 1.1%
-  - It is not about one value. The sweep over all 256 source TTLs shows three bands:
+  - The sweep over all 256 source TTLs reads the model's split points: only 11 TTL values occur in training, and detection takes just 8 distinct values, in three bands:
     - every TTL from 0 to 61: at most 0.23% of attacks detected (XGBoost), 0.15% (HistGB)
     - the testbed's own attack TTLs (62, 254): at least 98.3% (XGBoost), 96.4% (HistGB)
     - every other TTL above 62: typically 77.3% (range 73.6% to 95.9%) (XGBoost), typically 64.8% (range 64.6% to 69.6%) (HistGB)
   - So the all-feature models lean on which TTLs the testbed's attack machines used: the 39 other features, left untouched by the rewrite, detect 97.9% of attacks on their own (slide 15)
   - The other normal TTLs from the same training rule: 64: 77.3%
   - Source TTL is the top pro-attack feature for 96% of the 9,693 false alarms; 99.98% of them carry an attack-host TTL (62, 254)
-- **Footnote:** feature-space simulation: recorded flows are edited, no traffic is regenerated; an attacker sets the initial TTL, while the TTL seen at a sensor also depends on the hop count. `ct_state_ttl`, which UNSW-NB15 derives from the connection state and both TTLs, is re-derived after every edit by a rule learned from the training file (it reproduces 99.83% of the test file's values), so every edited flow is one the feature extractor could produce
+- **Footnote:** feature-space simulation: recorded flows are edited, no traffic is regenerated; an attacker sets the initial TTL, while the TTL seen at a sensor also depends on the hop count. `ct_state_ttl`, which UNSW-NB15 derives from the connection state and both TTLs, is re-derived after every edit by a rule learned from the training file (it reproduces 99.83% of the test file's values). For TTL values absent from training the rule extrapolates and cannot be checked; 31 is not one of them
 
-**Speaker notes:** Flood et al. (EuroS&P 2024) report that UNSW-NB15's gap between benign and attack traffic comes partly from the TTL and protocol choices in its design; we could not access their full text, so we claim only our own measurements. What we add is the size of the effect on a real detector: one byte the attacker controls hides almost every attack, and the same byte drives the false alarms of slide 11.
+**Speaker notes:** This evasion is not new. Flood et al. (EuroS&P 2024) report that Protocol and TTL alone separate UNSW-NB15's classes with 98% accuracy, and they build a trivial heuristic attack with perfect adversarial accuracy on it. On the official split a model given only the source TTL reaches 76.63% accuracy, at 99.9% detection and 51.8% false alarms. What we add is the size of the effect on a strong detector, the measured cost of removing TTL, and the link to the false alarms of slide 11.
 
 ---
 
@@ -204,40 +208,43 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 - **Title:** No single model wins
 - **Table (all 42 features, full test file):**
 
-| Model | Binary accuracy | Binary false alarms | 10-class accuracy | 10-class macro-F1 |
-| --- | ---: | ---: | ---: | ---: |
-| LogReg | 80.44% | 39.8% | 67.19% | 0.319 |
-| DecisionTree | 86.38% | 25.1% | 73.35% | 0.490 |
-| RandomForest | 87.18% | 26.9% | 75.47% | 0.471 |
-| HistGB | 87.31% | 26.6% | 75.97% | 0.452 |
-| HistGB-balanced | 91.18% | 15.7% | 67.69% | 0.502 |
-| XGBoost | 87.23% | 26.2% | 76.16% | 0.505 |
+| Model | Binary accuracy | Binary false alarms | Binary detection | 10-class accuracy | 10-class macro-F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LogReg | 80.34% | 39.8% | 96.8% | 67.06% | 0.322 |
+| DecisionTree | 86.31% | 25.3% | 95.8% | 73.30% | 0.496 |
+| RandomForest | 87.18% | 26.9% | 98.7% | 75.52% | 0.469 |
+| HistGB | 87.31% | 26.6% | 98.7% | 75.97% | 0.452 |
+| HistGB-balanced | 91.18% | 15.7% | 96.8% | 67.69% | 0.502 |
+| XGBoost | 87.23% | 26.2% | 98.2% | 76.16% | 0.505 |
 
 - **Points:**
-  - Binary: class-balanced HistGB is best, with 91.18% accuracy and 15.7% false alarms, and no labels at all
-  - 10-class: XGBoost has the best macro-F1 (0.505), so it is the base for the rest of the project; class balancing there raises false alarms to 40.4%
+  - Binary: class balancing cuts HistGB's false alarms from 26.6% to 15.7%, and detection from 98.7% to 96.8%; no labels needed
+  - XGBoost is the base for the rest of the project because it wins on a hold-out of the training file (10-class macro-F1 0.620, next HistGB-balanced 0.607), not because of test scores; class balancing raises 10-class false alarms to 40.4%
+  - Bar to clear: a model given only the source TTL detects 99.9% of attacks at 51.8% false alarms
 
-**Speaker notes:** Class balancing makes a model assume a 50/50 traffic mix. The test file is 55.1% attack, far closer to 50/50 than the training file's 68.1%. That single change removes more false alarms than any change of model, which is strong evidence for Finding 2: the traffic mix, not the model, drives the false alarms.
+**Speaker notes:** Class balancing makes a model assume a 50/50 traffic mix, which moves its decision threshold: false alarms fall, and detection falls with them. It is the same trade the label-free steps make on slide 16, so we compare methods at matched detection there.
 
 ---
 
 ## Slide 14: Results 2: feature selection
 
-- **Title:** 5 features do the work of 42
+- **Title:** 10 features come close to 42 for 10-class, not for binary
 - **Points:**
-  - Top 5 features by mutual information: 10-class macro-F1 0.433, accuracy 76.15%
-  - All 42 features: macro-F1 0.435 to 0.451, accuracy 75.46% to 76.01% (the spread comes from feature order alone)
-  - The 5 features: `sbytes`, `smean`, `sload`, `dbytes`, `dmean`. All describe flow size and rate; none is a TTL field
-  - At 5 features the method matters: ANOVA F-test 0.218 · mutual information 0.433 · Random-Forest importance 0.403
+  - Top 10 features by mutual information: 10-class macro-F1 0.432, accuracy 76.02%
+  - All 42 features: macro-F1 0.436 to 0.451, accuracy 75.46% to 76.01% (the spread comes from feature order alone)
+  - The 10 features: `sbytes`, `smean`, `sload`, `dbytes`, `rate`, `dmean`, `dur`, `ct_dst_sport_ltm`, `ct_srv_dst`, `ct_state_ttl`. The list includes TTL fields: ct_state_ttl
+  - Binary, same 10 features: false alarms 29.3% against 26.6% with all 42, accuracy 85.92% against 87.31%
+  - Rankings use all 175,341 training rows; their top-5 sets are stable across 20 training subsamples (Nogueira stability: anova f 1.00 · mutual info 0.94 · rf importance 0.86)
+  - At 10 features the method matters: ANOVA F-test 0.280 · mutual information 0.432 · Random-Forest importance 0.428
 - **Figure:** `results/selection_multiclass.png`
 
-**Speaker notes:** Fewer features mean less to collect per flow and a model that is easier to explain. ANOVA's top 5 are all connection counters (`ct_dst_sport_ltm`, `ct_dst_src_ltm`, `ct_srv_dst`, `ct_src_dport_ltm`, `ct_srv_src`), which carry little on their own; mutual information picks features that are informative individually.
+**Speaker notes:** Fewer features mean less to collect per flow and a model that is easier to explain. ANOVA's top 10: `ct_dst_sport_ltm`, `ct_dst_src_ltm`, `ct_srv_dst`, `ct_src_dport_ltm`, `ct_srv_src`, `ct_dst_ltm`, `sttl`, `ct_src_ltm`, `ct_state_ttl`, `state`. We pick the smallest feature count within 0.01 macro-F1 of the weakest all-feature run, and that comparison is itself made on the test file, so treat it as description, not a tuned choice.
 
 ---
 
 ## Slide 15: Results 2b: feature selection for robustness
 
-- **Title:** Dropping three TTL fields buys robustness, not fewer false alarms
+- **Title:** Dropping three TTL fields removes the evasion at little cost
 - **Table (binary XGBoost unless stated, full test file):**
 
 |  | All 42 features | 39 features, no TTL |
@@ -253,32 +260,52 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
   - Without the three TTL fields the detector is immune to the TTL rewrite by construction; the forgery rows show what an attacker would have to forge instead
   - False alarms do not fall (26.2% with TTL, 26.6% without): the other 39 features still recognise the testbed's attack hosts (AUC 0.999)
   - Without TTL, 51.0% of normal flows that carry an attack-host TTL are flagged, against 0.4% of the other normal flows
+  - After adaptation and analyst feedback the 39-feature pipeline reaches binary false alarms 14.3% at detection 96.9% and 10-class macro-F1 0.564, against 15.8%, 97.4% and 0.578 with all 42 features
 
-**Speaker notes:** Feature selection is usually judged on accuracy alone. Here the question is what an attacker can forge. Removing TTL costs little and removes the one-byte evasion, but it does not remove the false alarms, because the testbed's fingerprint is spread across many features. Like the baseline table, this table scores all 82,332 test flows; the improvement ladder scores only the 81,332 flows no analyst labelled, which is why the same XGBoost baseline reads 26.2% here and 25.3% there.
+**Speaker notes:** Feature selection is usually judged on accuracy alone. Here the question is what an attacker can forge. Removing TTL costs little and removes the one-byte evasion, but it does not remove the false alarms by itself, because the testbed's fingerprint is spread across many features. The robustness claim is limited to this rewrite: a sender also controls other fields, as the forgery rows show.
 
 ---
 
 ## Slide 16: Results 3: the improvement
 
-- **Title:** False alarms down, macro-F1 up
-- **Table (scored on the 81,332 test flows no analyst labelled):**
+- **Title:** Analyst labels improve the detector; label-free steps move its threshold
+- **Table (all 82,332 test flows, each scored by a pipeline that never read it):**
 
-| Variant | Binary accuracy | Binary false alarms | 10-class accuracy | 10-class macro-F1 | 10-class false alarms |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| XGBoost baseline | 87.81% | 25.3% | 76.75% | 0.506 | 23.9% |
-| + prior shift (no labels) | 88.51% | 23.4% | 77.89% | 0.509 | 20.7% |
-| + rare-class bias (no labels) | 87.81% | 25.3% | 75.10% | 0.544 | 25.6% |
-| + prior shift + rare-class bias (no labels) | 88.51% | 23.4% | 76.27% | 0.546 | 22.2% |
-| + analyst feedback (1,000 labels) | 91.34% | 18.2% | 80.03% | 0.525 | 19.3% |
-| + analyst feedback + prior shift | 91.26% | 18.4% | 80.95% | 0.528 | 16.8% |
-| + analyst feedback + prior shift + rare-class bias | 91.26% | 18.4% | 79.40% | 0.575 | 18.4% |
+| Variant | Binary accuracy | Binary false alarms | Binary detection | 10-class accuracy | 10-class macro-F1 | 10-class false alarms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| XGBoost baseline | 87.23% | 26.2% | 98.2% | 76.16% | 0.505 | 24.3% |
+| + global prior shift, uncalibrated (no labels) | 88.10% | 23.8% | 97.8% | 77.34% | 0.509 | 21.0% |
+| + global prior shift, calibrated (no labels) | 88.43% | 22.8% | 97.6% | 77.32% | 0.513 | 21.0% |
+| + group prior shift, calibrated (no labels) | 90.14% | 17.7% | 96.5% | 79.64% | 0.516 | 13.7% |
+| + rare-class bias (no labels) | 87.54% | 25.3% | 98.0% | 73.25% | 0.537 | 29.8% |
+| + group shift + rare-class bias (no labels) | 90.54% | 16.4% | 96.2% | 77.84% | 0.548 | 16.7% |
+| + analyst feedback | 88.79% | 23.5% | 98.8% | 78.63% | 0.532 | 22.2% |
+| + analyst feedback + group shift | 91.02% | 17.1% | 97.7% | 81.31% | 0.542 | 14.1% |
+| + analyst feedback + group shift + rare-class bias | 91.47% | 15.8% | 97.4% | 79.55% | 0.578 | 17.2% |
+| control: random analyst labels instead | 87.46% | 25.9% | 98.4% | 77.62% | 0.525 | 22.8% |
 
-- **Headline, 10-class:** macro-F1 0.506 → 0.575, false alarms 23.9% → 18.4%, accuracy 76.75% → 79.40%
-- **Headline, binary:** false alarms 25.3% → 18.4% (27% fewer), accuracy 87.81% → 91.26%
-- Cost: 1,000 analyst labels, 1.2% of the test traffic
+- **Table (same variants, threshold-free):**
+
+| Variant | Binary AUC | Binary false alarms at baseline detection | 10-class AUC | 10-class false alarms at baseline detection |
+| --- | ---: | ---: | ---: | ---: |
+| XGBoost baseline | 0.983 | 26.2% | 0.981 | 23.5% |
+| + global prior shift, uncalibrated (no labels) | 0.983 | 26.2% | 0.981 | 23.5% |
+| + global prior shift, calibrated (no labels) | 0.983 | 26.2% | 0.982 | 23.2% |
+| + group prior shift, calibrated (no labels) | 0.982 | 26.5% | 0.981 | 23.7% |
+| + rare-class bias (no labels) | 0.983 | 26.2% | 0.980 | 24.7% |
+| + group shift + rare-class bias (no labels) | 0.982 | 26.9% | 0.980 | 24.0% |
+| + analyst feedback | 0.987 | 18.9% | 0.987 | 15.5% |
+| + analyst feedback + group shift | 0.987 | 20.3% | 0.986 | 16.7% |
+| + analyst feedback + group shift + rare-class bias | 0.987 | 20.4% | 0.986 | 17.2% |
+| control: random analyst labels instead | 0.985 | 24.6% | 0.986 | 17.5% |
+
+- **Final, 10-class (mean of 3 cross-fit splits):** macro-F1 0.505 → 0.577 (range 0.575 to 0.579), false alarms 24.3% → 19.7% (range 17.2% to 22.4%)
+- **Final, binary (mean of 3 splits):** false alarms 26.2% → 15.5% (range 14.5% to 16.1%), detection 98.2% → 97.3% (range 97.2% to 97.4%)
+- **No labels at all (mean of 3 splits):** binary false alarms 16.0% (range 15.1% to 16.5%) at detection 96.1% (range 95.8% to 96.2%); 10-class macro-F1 0.547 (range 0.546 to 0.548)
+- **Cost:** 1,000 analyst labels per half, 2,000 in all, 2.4% of the test file
 - **Figure:** `results/feedback.png`
 
-**Speaker notes:** The label-free steps already raise macro-F1 and cut false alarms. Analyst feedback brings the biggest cut in false alarms and the biggest gain in accuracy, because each round asks about the flows the model is least sure of; the rare-class bias brings the biggest gain in macro-F1. Binary false alarms by round: 26.2% → 23.7% → 21.9% → 20.2% → 19.2% → 18.2%. In binary the rare-class bias settles at zero and changes nothing, and the class-balanced model from slide 13 remains the best binary detector without labels.
+**Speaker notes:** Read the second table first. Prior shift and class bias leave the AUC where it was, and at the baseline's detection they do not reduce false alarms: binary 26.2% at baseline, 26.9% after them. They choose a different point on the same curve. Analyst labels raise the AUC from 0.983 to 0.987 and cut false alarms at matched detection to 18.9%, and the random-label control shows the choice of flows matters: at matched detection, 24.6% false alarms with random labels against 18.9%. Binary false alarms by round, labels only: 26.2% → 25.9% → 25.3% → 24.5% → 24.2% → 23.5%. Query rule and weight came from the training-file simulation: margin at weight 1 for binary, balanced at weight 5 for 10-class. Even the true group shares would only reach 10.0% false alarms at 94.3% detection.
 
 ---
 
@@ -289,75 +316,114 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 
 | Class | Baseline recall | Final recall |
 | --- | ---: | ---: |
-| Backdoor | 0.073 | 0.125 |
-| Analysis | 0.114 | 0.502 |
-| DoS | 0.126 | 0.549 |
-| Worms | 0.395 | 0.814 |
-| Fuzzers | 0.549 | 0.644 |
-| Normal | 0.761 | 0.816 |
-| Reconnaissance | 0.815 | 0.810 |
-| Shellcode | 0.834 | 0.832 |
-| Exploits | 0.841 | 0.619 |
-| Generic | 0.973 | 0.977 |
+| Backdoor | 0.070 | 0.343 |
+| Analysis | 0.114 | 0.047 |
+| DoS | 0.130 | 0.550 |
+| Worms | 0.409 | 0.705 |
+| Fuzzers | 0.543 | 0.632 |
+| Normal | 0.757 | 0.828 |
+| Reconnaissance | 0.808 | 0.810 |
+| Shellcode | 0.831 | 0.788 |
+| Exploits | 0.831 | 0.624 |
+| Generic | 0.972 | 0.977 |
 
 - **Figure:** `results/recall_gain_multiclass.png`
 
-**Speaker notes:** Worms rises from 0.395 to 0.814, Analysis from 0.114 to 0.502, DoS from 0.126 to 0.549. Exploits falls from 0.841 to 0.619: with identical twins across classes (slide 9), raising some classes' recall must lower others'. Backdoor stays low (0.125), as the ceiling predicts.
+**Speaker notes:** Worms rises from 0.409 to 0.705, DoS from 0.130 to 0.550. Exploits falls from 0.831 to 0.624: with identical twins across classes (slide 9), raising some classes' recall must lower others'. Analysis (0.114 to 0.047) and Backdoor (0.070 to 0.343) trade recall: about 90% of their flows are twins, so these two values are not stable. Worms has only 44 test flows.
 
 ---
 
-## Slide 18: Results 5: zero-day attacks
+## Slide 18: Results 5: never-seen attack types
 
-- **Title:** Most attack types are caught even when never seen
-- **Table (binary detector, one attack type removed from training each time):**
+- **Title:** Never-seen attacks are flagged, and the controls set the limit
+- **Table (binary HistGB, one attack type removed from training each time):**
 
-| Attack type held out | Test flows | Detected when seen in training | Detected when never seen |
-| --- | ---: | ---: | ---: |
-| Fuzzers | 6,062 | 91.6% | 41.3% |
-| Analysis | 677 | 96.3% | 93.1% |
-| Exploits | 11,132 | 99.5% | 98.3% |
-| Shellcode | 378 | 99.5% | 99.5% |
-| Reconnaissance | 3,496 | 99.9% | 99.7% |
-| DoS | 4,089 | 99.9% | 99.7% |
-| Generic | 18,871 | 100.0% | 99.7% |
-| Backdoor | 583 | 100.0% | 100.0% |
-| Worms | 44 | 100.0% | 100.0% |
+| Held out | Test flows | Detected, seen | Detected, never seen | False alarms then | Never seen, no TTL | AUC vs same-TTL normals |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fuzzers | 6,062 | 91.6% | 41.3% | 5.7% | 39.8% | 0.780 |
+| Analysis | 677 | 96.3% | 93.1% | 24.8% | 94.7% | 0.985 |
+| Exploits | 11,132 | 99.5% | 98.3% | 25.1% | 97.7% | 0.969 |
+| Shellcode | 378 | 99.5% | 99.5% | 26.3% | 99.2% | 0.964 |
+| Reconnaissance | 3,496 | 99.9% | 99.7% | 26.1% | 99.4% | 0.944 |
+| DoS | 4,089 | 99.9% | 99.7% | 26.3% | 99.5% | 0.994 |
+| Generic | 18,871 | 100.0% | 99.7% | 26.1% | 77.3% | 0.940 |
+| Backdoor | 583 | 100.0% | 100.0% | 26.1% | 99.8% | 0.997 |
+| Worms | 44 | 100.0% | 100.0% | 26.4% | 100.0% | 0.987 |
 
-- **Point:** 8 of 9 attack types are still detected at 90% or more without a single training example; the hardest is Fuzzers (41.3%)
+- **Points:**
+  - 8 of 9 held-out attack types are still detected at 90% or more, but those detectors also flag up to 26.4% of normal flows
+  - A rule that reads only the TTL scores AUC 0.5 inside one TTL value. Against normal flows on the same attack-host TTL, held-out attacks score AUC 0.780 to 0.997, so the detectors use more than the TTL
+  - Without TTL fields, 7 of 9 types stay at 90% or more; the hardest type with TTL is Fuzzers (41.3%, with 5.7% false alarms)
+- **Footnote:** a TTL value is not a host; the files hold no addresses, so what remains may still include other traits of the testbed
 - **Figure:** `results/zero_day.png` · concept: `docs/assets/zero_day.png`
 
-**Speaker notes:** This is the dynamic-detection test. A detector that only memorised attack signatures would fail here. Most types are still flagged, because they behave unlike normal traffic. Fuzzers is the exception, and it is also what the false alarms are read as (slide 11): it is the attack that looks most like normal traffic.
+**Speaker notes:** We do not claim zero-day detection in general. Flood et al. conclude that, "without modification, UNSW NB15 is unsuitable for evaluating the ability of classifiers to generalise between attack categories." What we can say is narrower: the held-out types are separated from normal flows that share their TTL, which a TTL rule alone cannot do. When Fuzzers is held out, both its detection and the false alarms collapse together, which matches slide 11: those false alarms are read as Fuzzers.
 
 ---
 
-## Slide 19: Conclusion
+## Slide 19: Results 6: how sure are these numbers
+
+- **Title:** Every headline gain has an interval and a seed range
+- **Table (change from the XGBoost baseline; paired bootstrap, 10,000 class-stratified resamples, family-wise over 24 comparisons):**
+
+| Task | Features | Pipeline | Macro-F1 change | False-alarm change (pts) | Detection change (pts) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Binary | All 42 | no labels | +0.037 [+0.034, +0.039] | -9.8 [-10.3, -9.3] | -2.0 [-2.2, -1.8] |
+| Binary | All 42 | with analyst labels | +0.046 [+0.043, +0.049] | -10.4 [-10.9, -9.9] | -0.8 [-1.0, -0.6] |
+| Binary | 39, no TTL | no labels | +0.047 [+0.044, +0.050] | -13.1 [-13.7, -12.6] | -3.0 [-3.2, -2.7] |
+| Binary | 39, no TTL | with analyst labels | +0.054 [+0.051, +0.057] | -12.3 [-12.9, -11.8] | -1.0 [-1.2, -0.8] |
+| 10-class | All 42 | no labels | +0.043 [+0.028, +0.064] | -7.6 [-8.2, -7.1] | -2.3 [-2.5, -2.0] |
+| 10-class | All 42 | with analyst labels | +0.073 [+0.055, +0.093] | -7.1 [-7.7, -6.6] | -0.4 [-0.6, -0.1] |
+| 10-class | 39, no TTL | no labels | +0.044 [+0.026, +0.065] | -5.7 [-6.1, -5.3] | -1.5 [-1.7, -1.3] |
+| 10-class | 39, no TTL | with analyst labels | +0.071 [+0.050, +0.093] | -5.9 [-6.4, -5.5] | +0.4 [+0.1, +0.6] |
+
+- **Across 3 random cross-fit splits (final pipeline):** binary false alarms 15.5% (range 14.5% to 16.1%) · 10-class macro-F1 0.577 (range 0.575 to 0.579) · 10-class false alarms 19.7% (range 17.2% to 22.4%)
+- **EM estimates of the test attack share:** training 68.1% · uncalibrated 63.6% · calibrated 63.3% · per group 61.4% · true value 55.1%
+- **Group count (no labels, full ladder uses 8, fixed in advance):**
+
+| Groups k | Binary false alarms | Binary detection | 10-class macro-F1 |
+| --- | ---: | ---: | ---: |
+| 1 | 22.8% | 97.6% | 0.513 |
+| 2 | 13.8% | 95.6% | 0.522 |
+| 4 | 16.0% | 96.5% | 0.522 |
+| 8 | 17.7% | 96.5% | 0.516 |
+| 16 | 17.4% | 96.4% | 0.517 |
+
+**Speaker notes:** The bootstrap covers the sampling of test flows, and the seed range covers our own random splits. 10-class false alarms move more across splits than the bootstrap suggests, so quote the range. The ladder on slide 16 is one of these splits. EM stops well short of the true attack share, consistent with normal flows in the test file looking more attack-like than in training. Results change with the number of groups, which is why we show every value we tried.
+
+---
+
+## Slide 20: Conclusion
 
 - **Title:** What this project shows
-- The traffic mix drives the false alarms: class balancing alone cuts HistGB's binary false alarms from 26.6% to 15.7%, with no labels
-- Some classes have a hard ceiling: no model passes 93.60% 10-class accuracy or about 0.788 macro-F1, and Analysis and Backdoor are capped near F1 0.262
-- One header byte decides most verdicts: rewriting the source TTL hides all but 0.23% of attacks from XGBoost; a 39-feature detector without TTL resists it at little cost
-- Final 10-class system: macro-F1 0.506 → 0.575, Worms recall 0.395 → 0.814, false alarms 23.9% → 18.4%
-- 5 flow-size and rate features carry almost all the signal of 42
+- Analyst labels are the one step that improves the detector itself: binary AUC 0.983 → 0.987, false alarms at the baseline's detection 26.2% → 18.9%; label-free steps only move the threshold
+- False alarms are more than a traffic-mix change: on attack-host TTLs the same model flags 31.2% of normal flows in training data and 50.5% in the test file
+- Some classes have a hard ceiling: no model passes 93.60% 10-class accuracy or about 0.788 macro-F1, and Analysis and Backdoor are capped near F1 0.262 and 0.271
+- One header byte decides most verdicts: rewriting the source TTL hides all but 0.23% of attacks from XGBoost; a 39-feature detector resists that rewrite and, after adaptation, reaches 10-class macro-F1 0.564
+- Final 10-class system (3 splits): macro-F1 0.505 → 0.577 (range 0.575 to 0.579), false alarms 24.3% → 19.7% (range 17.2% to 22.4%), Worms recall 0.409 → 0.705
+- 10 features come close to 42 for 10-class macro-F1, not for binary false alarms
 
-**Speaker notes:** The practical message for a security team: measure the ceiling first, adapt to the traffic you see, and spend analyst time on the flows the model is least sure about.
+**Speaker notes:** The practical message for a security team: measure the ceiling first, check whether a gain survives at matched detection, and spend analyst time on the flows the model is least sure about.
 
 ---
 
-## Slide 20: Limitations and next steps
+## Slide 21: Limitations and next steps
 
 - **Title:** Limitations and next steps
-- One dataset; next is a cross-dataset test, for example CIC-IDS2017
-- Analyst feedback is simulated with the true test labels, and its settings (weight 20, 200 flows per round) were fixed by hand
-- One split and one seed; feature order alone moves 10-class macro-F1 by about ±0.01
+- One dataset, built on a testbed with known artefacts; next is a cross-dataset test, for example CIC-IDS2017
+- Analyst feedback is simulated with the true test labels
+- 3 cross-fit splits only; 10-class false alarms range across them (19.7% (range 17.2% to 22.4%))
+- The group count is fixed by hand, and results move with it (slide 19)
+- The idea of grouping came from studying TTL false alarms on the test file. The groups themselves come from training labels, and the earlier TTL rule and round size were also set after looks at the test file
 - The TTL rewrite is a feature-space simulation, and the forgery test changes at most two features without checking that the forged flow still works as an attack
-- Some design choices (the TTL rule, the round size) were made after earlier looks at the test file
-- Next, for the major project: feedback on top of the class-balanced model, a drift alarm on real traffic streams, constrained adversarial flows, and a second dataset such as NSL-KDD or CIC-IDS2017
+- The files hold no addresses or times, so host-held-out and time-ordered tests are impossible, and the test file is sorted into label blocks, so a stream cannot be built from row order
+- Next, for the major project: a second dataset, a drift alarm on real traffic, constrained adversarial flows, and more split seeds
 
 **Speaker notes:** These are honest limits, not hidden ones. Each next step extends the same pipeline.
 
 ---
 
-## Slide 21: References
+## Slide 22: References
 
 1. N. Moustafa and J. Slay, "UNSW-NB15: A comprehensive data set for network intrusion detection systems (UNSW-NB15 network data set)," in *Proc. MilCIS*, 2015.
 2. S. M. Kasongo and Y. Sun, "Performance analysis of intrusion detection systems using a feature selection method on the UNSW-NB15 dataset," *Journal of Big Data*, vol. 7, art. 105, 2020.
@@ -368,10 +434,13 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 7. T. Chen and C. Guestrin, "XGBoost: A scalable tree boosting system," in *Proc. ACM SIGKDD*, 2016.
 8. B. Settles, "Active learning literature survey," Computer Sciences Technical Report 1648, University of Wisconsin–Madison, 2009.
 9. R. Flood, G. Engelen, D. Aspinall *et al.*, "Bad design smells in benchmark NIDS datasets," in *Proc. IEEE European Symposium on Security and Privacy (EuroS&P)*, 2024, pp. 658–675.
+10. A. Alexandari, A. Kundaje and A. Shrikumar, "Maximum likelihood with bias-corrected calibration is hard-to-beat at label shift adaptation," in *Proc. ICML*, 2020.
+11. S. Nogueira, K. Sechidis and G. Brown, "On the stability of feature selection algorithms," *Journal of Machine Learning Research*, vol. 18, no. 174, 2018.
+12. D. Arp *et al.*, "Dos and don'ts of machine learning in computer security," in *Proc. USENIX Security*, 2022.
 
 ---
 
-## Slide 22: Thank you
+## Slide 23: Thank you
 
 - **Title:** Thank you
 - Questions and suggestions are welcome
@@ -384,14 +453,22 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 
 **Why not deep learning?** The question is which features matter and why the errors happen. Tree ensembles are strong on tabular data, train in minutes on a CPU, and stay explainable.
 
-**Why is class-balanced HistGB so good at binary?** Balancing assumes a 50/50 mix. The test file is 55.1% attack, close to that; the training file is 68.1%. The prior, not the model, is the main cause of the false alarms.
+**Why is class-balanced HistGB so good at binary?** Balancing assumes a 50/50 mix, so it moves the threshold. False alarms fall from 26.6% to 15.7%, and detection falls from 98.7% to 96.8%. It is a different operating point, not a better detector.
 
-**Is the prior shift cheating?** No. It reads only unlabelled test features, which a deployed detector sees anyway. Test labels are used once, for scoring.
+**Class-balanced HistGB is almost as good at binary, so why the pipeline?** It reaches 15.7% false alarms at 96.8% detection with no labels, close to our 15.5% (range 14.5% to 16.1%) at 97.3% (range 97.2% to 97.4%). Our clear gain is the 10-class task: macro-F1 0.577 (range 0.575 to 0.579) against 0.502, false alarms 19.7% (range 17.2% to 22.4%) against 40.4%.
 
-**Is the analyst feedback cheating?** It uses 1,000 test labels, which we count and report, and every score excludes those flows. That is how a detector would be maintained in practice.
+**Is the prior shift cheating?** No. EM reads only unlabelled flows from the other half of the test file, and no flow is scored by a pipeline that read it. It does assume batches of earlier traffic exist.
+
+**Is the analyst feedback cheating?** It uses 1,000 test labels per half, 2,000 in all, which we count and report. Labels come from one half and scores from the other, so the scored flows are random, not the easy ones left over. A random-label control is in the table.
 
 **What is the ceiling?** If two flows have identical features but different labels, no model can get both right. Answering each identical group with its majority label gives the best possible score: 93.60% accuracy for 10 classes.
 
-**Is the TTL finding new?** The TTL artefact in UNSW-NB15 is known (Flood et al., 2024). What we add is the measured evasion on the official split, the attribution of the false alarms, and the measured cost of a detector without TTL.
+**Is the TTL finding new?** No. Flood et al. (2024) report the artefact and a trivial attack on it. We add the measured evasion on the official split, the link to the false alarms, and the measured cost of a detector without TTL.
 
-**What is new here?** A corrected ceiling with a per-class error budget, a one-byte evasion test with its fix, a diagnosis of where the false alarms come from, and two adaptation steps, all under the official protocol.
+**Is the group prior shift a real gain?** No. It lowers false alarms by moving the threshold; AUC does not rise, and at the baseline's detection false alarms do not fall (26.2% at baseline, 26.9% after).
+
+**Do you detect zero-day attacks?** Not in general. 8 of 9 held-out types are flagged, at up to 26.4% false alarms, and Flood et al. call this dataset unsuitable for that claim. Our same-TTL control shows the score is more than a TTL rule.
+
+**Why is 10-class false alarms a range?** It moves with the random split (19.7% (range 17.2% to 22.4%)), so we quote the mean of 3 splits.
+
+**What is new here?** A corrected ceiling with a per-class error budget, a same-TTL control for held-out attacks, a test of whether each gain survives at matched detection, and cross-fitted adaptation under the official protocol.

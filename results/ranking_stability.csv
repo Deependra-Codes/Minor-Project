@@ -1,0 +1,13 @@
+task,method,k,stability
+binary,anova_f,5,1.0000
+binary,anova_f,10,0.9288
+binary,mutual_info,5,0.9104
+binary,mutual_info,10,1.0000
+binary,rf_importance,5,0.9104
+binary,rf_importance,10,0.8625
+multiclass,anova_f,5,1.0000
+multiclass,anova_f,10,0.9316
+multiclass,mutual_info,5,0.9367
+multiclass,mutual_info,10,0.9206
+multiclass,rf_importance,5,0.8578
+multiclass,rf_importance,10,1.0000

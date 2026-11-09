@@ -1,0 +1,17 @@
+task,strategy,weight,macro_f1,macro_f1_worst,chosen
+binary,margin,1,0.9370,0.9197,True
+binary,margin,5,0.9350,0.9180,False
+binary,margin,20,0.9346,0.9194,False
+binary,margin,50,0.9354,0.9183,False
+binary,balanced,1,0.9360,0.9174,False
+binary,balanced,5,0.9350,0.9155,False
+binary,balanced,20,0.9369,0.9190,False
+binary,balanced,50,0.9346,0.9165,False
+multiclass,margin,1,0.5955,0.5594,False
+multiclass,margin,5,0.5965,0.5675,False
+multiclass,margin,20,0.5985,0.5830,False
+multiclass,margin,50,0.5945,0.5847,False
+multiclass,balanced,1,0.5948,0.5840,False
+multiclass,balanced,5,0.6128,0.5918,True
+multiclass,balanced,20,0.5711,0.5410,False
+multiclass,balanced,50,0.5881,0.5868,False
