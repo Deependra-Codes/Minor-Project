@@ -255,4 +255,8 @@ def improve(
         title = f"{task}: per-class recall, base vs final"
         recall_gain(*recalls.values(), out / f"recall_gain_{task}.png", title)
         confusion(y, preds[FINAL], out / f"confusion_{task}.png", f"{task}: final model")
+        rates = pd.crosstab(y.to_numpy(), preds[FINAL], normalize="index")
+        rates.rename_axis(index="true", columns="predicted").to_csv(
+            out / f"confusion_{task}.csv", float_format="%.4f"
+        )
     return result

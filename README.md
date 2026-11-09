@@ -72,7 +72,7 @@ python scripts/slide_content.py
 ids/          data, models, adapt, ceiling, plots → metrics, selection → evasion, feedback → experiments, ladder → run
 tests/        pytest on synthetic UNSW-shaped data, plus the import-boundary test
 docs/         ppt-content.md (slide text and speaker notes) · assets/ (slide figures)
-scripts/      slide_figures.py redraws docs/assets/ · slide_content.py fills docs/ppt-content.md from results/
+scripts/      slide_figures.py redraws docs/assets/ · slide_charts.py draws slide-sized charts into docs/assets/slides/ · slide_content.py fills docs/ppt-content.md from results/
 notes/        summaries of the IDS papers the guide shared
 ```
 

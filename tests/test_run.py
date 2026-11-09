@@ -44,6 +44,7 @@ def test_end_to_end_writes_every_output(results_dir):
         "ranking_binary.csv",
         "per_class_recall_multiclass.csv",
         "confusion_multiclass.png",
+        "confusion_multiclass.csv",
         "selection_binary.png",
         "recall_gain_multiclass.png",
         "zero_day.png",

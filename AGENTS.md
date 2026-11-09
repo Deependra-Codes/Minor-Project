@@ -19,7 +19,7 @@ Engineering rules for this repo. Ruff and pytest enforce most of them. The rest 
 | `ids/ladder.py` | The cross-fitted improvement ladder: calibration, group prior shift, class bias, feedback, bootstrap | `adapt`, `data`, `feedback`, `metrics`, `models`, `plots` |
 | `ids/run.py` | CLI, experiment order, writing `results/` | `data`, `evasion`, `experiments`, `feedback`, `ladder`, `plots`, `selection` |
 
-`scripts/slide_figures.py` draws the slide visuals that need no results into `docs/assets/`. `scripts/slide_content.py` fills `scripts/slide_content_template.md` from `results/*.csv` into `docs/ppt-content.md`. Neither imports from `ids`.
+`scripts/slide_figures.py` draws the slide visuals that need no results into `docs/assets/`. `scripts/slide_charts.py` draws the slide-sized result charts from `results/*.csv` into `docs/assets/slides/`. `scripts/slide_content.py` fills `scripts/slide_content_template.md` from `results/*.csv` into `docs/ppt-content.md`. Neither imports from `ids`.
 
 Imports go downward only. `tests/test_boundaries.py` fails the build on an upward import. A new module gets a row here and in that test, or the test fails.
 
