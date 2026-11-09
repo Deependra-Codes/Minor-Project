@@ -12,7 +12,7 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 - **Subtitle:** Feature selection, robustness to a one-byte evasion, and adaptation to traffic shift on the official UNSW-NB15 split
 - Minor Project · Department of Computer Science & Engineering · IIIT Ranchi
 - Guide: Dr. Bharat Singh, Assistant Professor
-- Presented by: [Name, Roll No.] · [Name, Roll No.] · [Name, Roll No.]
+- Presented by: Deependra Singh (2023UG1029)
 
 **Speaker notes:** Our project asks why intrusion detectors that look accurate still flood analysts with false alarms, and how much of that can be fixed. We answer it on UNSW-NB15, using its official train/test split.
 
