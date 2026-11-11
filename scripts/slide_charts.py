@@ -67,27 +67,45 @@ def class_mix(results: Path, path: Path) -> None:
     _save(fig, path)
 
 
-def ttl_sweep(results: Path, path: Path) -> None:
+def _ttl_axes(results: Path, width: float):
+    """Detection against the TTL written into every attack flow; callers add the text labels."""
     sweep = pd.read_csv(results / "ttl_sweep.csv")
     attr = pd.read_csv(results / "ttl_attribution.csv").iloc[0]
     hosts = [int(v) for v in str(attr["attack_ttls"]).split()]
     xgb, other = sweep[sweep["model"] == "XGBoost"], sweep[sweep["model"] != "XGBoost"]
-    fig, ax = _axes(16.6, 5.6)
-    ax.plot(other["ttl"], other["detection"], color=GREY, lw=3, drawstyle="steps-mid")
-    ax.plot(xgb["ttl"], xgb["detection"], color=BLUE, lw=5, drawstyle="steps-mid")
-    low = xgb.loc[xgb["ttl"] < min(hosts), "detection"].max()
-    rest = xgb.loc[(xgb["ttl"] > min(hosts)) & ~xgb["ttl"].isin(hosts), "detection"].median()
-    ax.text(min(hosts) / 2, low + 0.08, f"TTL below {min(hosts)}:\n{low:.2%} detected", ha="center")
-    ax.text(185, rest + 0.05, f"other TTLs: typically {rest:.1%}", ha="center")
+    fig, ax = _axes(width, 5.6)
+    ax.plot(
+        other["ttl"], other["detection"], color=GREY, lw=3, drawstyle="steps-mid", label="HistGB, balanced"
+    )
+    ax.plot(xgb["ttl"], xgb["detection"], color=BLUE, lw=5, drawstyle="steps-mid", label="XGBoost")
     for value in hosts:
         ax.axvline(value, color=ORANGE, lw=2, ls=":")
     ax.text(min(hosts) + 4, 1.04, f"attack hosts: {', '.join(map(str, hosts))}", color=ORANGE)
-    ax.text(72, rest + 0.05, "XGBoost", color=BLUE)
-    ax.text(72, other["detection"].median() - 0.16, "HistGB, balanced", color=GREY)
     ax.set(xlim=(0, 255), ylim=(-0.02, 1.2), yticks=[0, 0.5, 1])
     ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
-    ax.set_xlabel("source TTL written into every attack flow")
     ax.set_ylabel("attacks detected")
+    low = xgb.loc[xgb["ttl"] < min(hosts), "detection"].max()
+    rest = xgb.loc[(xgb["ttl"] > min(hosts)) & ~xgb["ttl"].isin(hosts), "detection"].median()
+    return fig, ax, other, hosts, low, rest
+
+
+def ttl_sweep(results: Path, path: Path) -> None:
+    fig, ax, other, hosts, low, rest = _ttl_axes(results, 16.6)
+    ax.text(min(hosts) / 2, low + 0.08, f"TTL below {min(hosts)}:\n{low:.2%} detected", ha="center")
+    ax.text(185, rest + 0.05, f"other TTLs: typically {rest:.1%}", ha="center")
+    ax.text(72, rest + 0.05, "XGBoost", color=BLUE)
+    ax.text(72, other["detection"].median() - 0.16, "HistGB, balanced", color=GREY)
+    ax.set_xlabel("source TTL written into every attack flow")
+    _save(fig, path)
+
+
+def ttl_sweep_compact(results: Path, path: Path) -> None:
+    """Half-width copy: below the first host TTL there is room for the number only."""
+    fig, ax, _, hosts, low, rest = _ttl_axes(results, 8.4)
+    ax.text(min(hosts) / 2, low + 0.08, f"{low:.2%}", ha="center")
+    ax.text(160, rest + 0.06, f"typically {rest:.1%}", ha="center")
+    ax.legend(frameon=False, loc="lower right")
+    ax.set_xlabel("TTL written into attack flows")
     _save(fig, path)
 
 
@@ -208,7 +226,16 @@ def confusion(results: Path, path: Path) -> None:
 
 def main(results: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    for draw in (class_mix, ttl_sweep, feedback, recall_gain, zero_day, selection, confusion):
+    for draw in (
+        class_mix,
+        ttl_sweep,
+        ttl_sweep_compact,
+        feedback,
+        recall_gain,
+        zero_day,
+        selection,
+        confusion,
+    ):
         draw(results, out / f"{draw.__name__}.png")
         print(f"wrote {out / draw.__name__}.png")
 
