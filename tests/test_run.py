@@ -170,5 +170,6 @@ def test_corrector_table_covers_both_tasks_on_every_split_seed(results_dir):
     table = pd.read_csv(results_dir / "corrector.csv")
     assert len(table.drop_duplicates(["task", "features", "seed"])) == len(table) == 2 * 2 * 3
     assert len(pd.read_csv(results_dir / "corrector_rivals.csv")) == 4 * 3  # no NSL-KDD files in this run
+    assert len(pd.read_csv(results_dir / "label_control.csv")) == 2 * 4 * 3  # two feature sets, four pairs
     assert set(pd.read_csv(results_dir / "corrector_stress.csv")["features"]) >= {"all", "no_ttl"}
     assert table[["macro_f1", "auc", "far_at_base_detection"]].apply(lambda c: c.between(0, 1).all()).all()

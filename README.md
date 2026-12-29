@@ -51,6 +51,7 @@ python scripts/slide_content.py
 | `results/ladder_seeds.csv` | The ladder across three cross-fit split seeds, with and without ratio features |
 | `results/corrector.csv` | The corrector learned from analyst labels alone: both tasks, with and without TTL, three split seeds |
 | `results/corrector_rivals.csv` | The corrector against methods given the same labels, on UNSW-NB15 and NSL-KDD |
+| `results/label_control.csv` | Control: keeping the detector or not, against chosen or random labels |
 | `results/corrector_stress.csv` | Attempts to break it: shuffled labels, copied flows, TTL rewrite, no connection counters, fewer labels |
 | `results/em_estimates.csv` | Each label-free estimate of the attack share, beside the true one |
 | `results/group_sensitivity.csv` | The group prior shift for 1 to 16 groups |

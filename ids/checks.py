@@ -8,7 +8,7 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 from ids.adapt import label_offset
-from ids.corrector import base_scores, correct, next_queries
+from ids.corrector import base_scores, correct, fit_correction, next_queries
 from ids.data import NORMAL, Split, add_ratios
 from ids.evasion import ct_rule, feature_sets, rewrite, rewrite_values
 from ids.feedback import crossfit_halves
@@ -73,6 +73,30 @@ def compare(dataset: str, split: Split, seeds: tuple[int, ...], per_round: int) 
         for name, values in ({"trained model, no labels": base} | odds).items():
             labels = 0 if name == "trained model, no labels" else 2 * ROUNDS * per_round
             rows.append(meta | {"method": name, "labels_total": labels} | _summary(is_attack, values))
+    return rows
+
+
+def label_control(dataset: str, split: Split, seeds: tuple[int, ...], per_round: int = 100) -> list[dict]:
+    """Does the gain come from keeping the detector or from choosing the labels? All four combinations."""
+    is_attack, n, rows = (split.y_test != NORMAL).to_numpy(), len(split.y_test), []
+    X, base = split.X_test, base_scores(split, _with_ratios(split))
+    for seed in seeds:
+        odds = {(d, k): np.zeros(n) for d in ("new model", "corrector") for k in ("random", "chosen")}
+        halves, rng = crossfit_halves(n, seed), np.random.default_rng(seed)
+        for pool, held in (halves, halves[::-1]):
+            drawn = rng.choice(pool, ROUNDS * per_round, replace=False)
+            asked, chosen = correct(X, base, pool, is_attack, per_round, ROUNDS)
+            found = {
+                ("new model", "random"): _fit_odds(X.iloc[drawn], is_attack[drawn], X),
+                ("new model", "chosen"): _fit_odds(X.iloc[asked], is_attack[asked], X),
+                ("corrector", "random"): fit_correction(X, base, drawn, is_attack[drawn]),
+                ("corrector", "chosen"): chosen,
+            }
+            for key, values in found.items():
+                odds[key][held] = values[held]
+        for (detector, labels), values in odds.items():
+            meta = {"dataset": dataset, "seed": seed, "detector": detector, "labels": labels}
+            rows.append(meta | {"labels_total": 2 * ROUNDS * per_round} | _summary(is_attack, values))
     return rows
 
 

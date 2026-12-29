@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ids.checks import compare, stress
+from ids.checks import compare, label_control, stress
 from ids.corrector import corrector_table
 from ids.data import Split, add_ratios, make_split, read_nsl_kdd, read_partition, target
 from ids.evasion import evasion, feature_sets
@@ -22,9 +22,9 @@ from ids.selection import ranking_stability
 SPLIT_SEEDS = (43, 44)  # extra cross-fit splits, on top of seed 42
 
 
-def _corrector(train, split, ladder, args) -> tuple[list[dict], list[dict], list[dict]]:
+def _corrector(train, split, ladder, args) -> tuple[list[dict], ...]:
     """The corrector on both feature sets, its equal-label rivals, and the attempts to break it."""
-    seeds, corrected = (SEED, *SPLIT_SEEDS), []
+    seeds, corrected, control = (SEED, *SPLIT_SEEDS), [], []
     # ten rounds instead of five, so the corrector spends the same number of labels as the ladder
     per_round = max(1, args.feedback_per_round // 2)
     for features, cols in feature_sets(split.X_train.columns).items():
@@ -34,13 +34,15 @@ def _corrector(train, split, ladder, args) -> tuple[list[dict], list[dict], list
         )
         sub = Split(split.X_train[cols], split.X_test[cols], split.y_train, split.y_test)
         corrected += corrector_table(sub, features, seeds, base["detection_rate"], per_round)
+        control += label_control(f"UNSW-NB15, {len(cols)} features", sub, seeds, per_round)
     print("[binary] corrector against rivals, and stress tests ...", flush=True)
     rivals = compare("UNSW-NB15", split, seeds, per_round)
     nsl = read_nsl_kdd(args.data)
     if nsl is not None:  # the same labels, then the same share of flows as on UNSW-NB15
         share = max(1, round(per_round * len(nsl.y_test) / len(split.y_test)))
         rivals += compare("NSL-KDD", nsl, seeds, per_round) + compare("NSL-KDD", nsl, seeds, share)
-    return corrected, rivals, stress(train, split, per_round)
+        control += label_control("NSL-KDD", nsl, seeds, per_round)
+    return corrected, rivals, stress(train, split, per_round), control
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -100,7 +102,7 @@ def main(argv: list[str] | None = None) -> None:
             seed_rows += ladder_run["ladder"]
         ceilings.append(ceiling(split, task, args.out))
     ladder, curve = tables["ladder"], tables["curve"]
-    corrected, rivals, stressed = _corrector(train, split, ladder, args)
+    corrected, rivals, stressed, control = _corrector(train, split, ladder, args)
     print("[binary] zero-day ...", flush=True)
     zero = zero_day(train, test, args.out)
     print("[binary] diagnose false alarms ...", flush=True)
@@ -118,6 +120,7 @@ def main(argv: list[str] | None = None) -> None:
         ("corrector", corrected),
         ("corrector_rivals", rivals),
         ("corrector_stress", stressed),
+        ("label_control", control),
         ("feedback_curve", curve),
         ("bootstrap", tables["bootstrap"]),
         ("em_estimates", tables["estimates"]),

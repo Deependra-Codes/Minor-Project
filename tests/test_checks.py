@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from ids.checks import compare, stress
+from ids.checks import compare, label_control, stress
 from ids.data import make_split, read_nsl_kdd, read_partition
 
 
@@ -26,6 +26,16 @@ def test_every_method_gets_the_same_number_of_labels(data_dir):
     rows = pd.DataFrame(compare("fake", split, seeds=(42,), per_round=2)).set_index("method")
     assert rows.loc["trained model, no labels", "labels_total"] == 0
     assert set(rows.drop("trained model, no labels")["labels_total"]) == {40}
+
+
+def test_label_control_crosses_detector_and_labels_and_agrees_with_compare(data_dir):
+    split = make_split(*read_partition(data_dir), "multiclass")
+    control = pd.DataFrame(label_control("fake", split, seeds=(42,), per_round=2))
+    rivals = pd.DataFrame(compare("fake", split, seeds=(42,), per_round=2)).set_index("method")
+    control = control.set_index(["detector", "labels"])
+    assert len(control) == 4
+    assert control.loc[("corrector", "chosen"), "auc"] == rivals.loc["corrector", "auc"]
+    assert control.loc[("new model", "random"), "auc"] == rivals.loc["random labels only", "auc"]
 
 
 def test_stress_covers_the_objections(data_dir):

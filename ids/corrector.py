@@ -31,6 +31,26 @@ def next_queries(log_odds: np.ndarray, vectors: np.ndarray, labelled: np.ndarray
     return order[np.sort(first)][:budget]
 
 
+def fit_correction(X: pd.DataFrame, base: np.ndarray, rows: np.ndarray, said: np.ndarray) -> np.ndarray:
+    """Attack log-odds of all of X after learning an offset and a shallow model from the labelled rows."""
+    margin = base + label_offset(base[rows], said)
+    if len(np.unique(said)) < 2:
+        return margin  # one class so far: only the offset can be learned
+    model = XGBClassifier(
+        n_estimators=80,
+        max_depth=3,
+        learning_rate=0.1,
+        reg_lambda=5,
+        min_child_weight=2,
+        subsample=0.8,
+        colsample_bytree=0.5,
+        tree_method="hist",
+        n_jobs=4,
+        random_state=SEED,
+    ).fit(X.iloc[rows], said.astype(int), base_margin=margin[rows])
+    return model.predict(X, output_margin=True, base_margin=margin)
+
+
 def correct(X, base, pool, is_attack, per_round: int, rounds: int) -> tuple[np.ndarray, np.ndarray]:
     """Rounds of query, label, correct. Returns the labelled rows and corrected attack log-odds for all of X.
 
@@ -41,23 +61,7 @@ def correct(X, base, pool, is_attack, per_round: int, rounds: int) -> tuple[np.n
     for _ in range(rounds):
         picked = np.r_[picked, next_queries(log_odds[pool], vectors, picked, per_round)]
         rows = pool[picked]
-        margin = base + label_offset(base[rows], is_attack[rows])
-        if len(np.unique(is_attack[rows])) < 2:
-            log_odds = margin  # one class so far: only the offset can be learned
-            continue
-        model = XGBClassifier(
-            n_estimators=80,
-            max_depth=3,
-            learning_rate=0.1,
-            reg_lambda=5,
-            min_child_weight=2,
-            subsample=0.8,
-            colsample_bytree=0.5,
-            tree_method="hist",
-            n_jobs=4,
-            random_state=SEED,
-        ).fit(X.iloc[rows], is_attack[rows].astype(int), base_margin=margin[rows])
-        log_odds = model.predict(X, output_margin=True, base_margin=margin)
+        log_odds = fit_correction(X, base, rows, is_attack[rows])
     return pool[picked], log_odds
 
 
