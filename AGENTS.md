@@ -18,7 +18,8 @@ Engineering rules for this repo. Ruff and pytest enforce most of them. The rest 
 | `ids/feedback.py` | Analyst feedback rounds, cross-fit halves, the training-only choice of feedback settings | `adapt`, `data`, `metrics`, `models` |
 | `ids/ladder.py` | The cross-fitted improvement ladder: calibration, group prior shift, class bias, feedback, bootstrap | `adapt`, `data`, `feedback`, `metrics`, `models`, `plots` |
 | `ids/corrector.py` | The corrector: a small model fitted on analyst labels alone that moves the detector's attack score | `adapt`, `data`, `feedback`, `metrics`, `models` |
-| `ids/run.py` | CLI, experiment order, writing `results/` | `corrector`, `data`, `evasion`, `experiments`, `feedback`, `ladder`, `models`, `plots`, `selection` |
+| `ids/checks.py` | Attempts to break the corrector: equal-label rivals, NSL-KDD, shuffled labels, copies, TTL rewrite | `adapt`, `corrector`, `data`, `evasion`, `feedback`, `metrics`, `models` |
+| `ids/run.py` | CLI, experiment order, writing `results/` | `checks`, `corrector`, `data`, `evasion`, `experiments`, `feedback`, `ladder`, `models`, `plots`, `selection` |
 
 `scripts/slide_figures.py` draws the slide visuals that need no results into `docs/assets/`. `scripts/slide_charts.py` draws the slide-sized result charts from `results/*.csv` into `docs/assets/slides/`. `scripts/slide_content.py` fills `scripts/slide_content_template.md` from `results/*.csv` into `docs/ppt-content.md`. Neither imports from `ids`.
 

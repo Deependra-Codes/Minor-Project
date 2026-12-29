@@ -6,6 +6,7 @@ Imported by slide_content.py. Every value is read from results/.
 import pandas as pd
 
 FINAL = "+feedback +group shift +class bias"
+LABEL_FREE = "+group shift +class bias"
 TASK = {"binary": "Binary", "multiclass": "10-class"}
 FEATURES = {"all": "All 42", "no_ttl": "39, no TTL"}
 
@@ -56,7 +57,7 @@ def bootstrap(boot: pd.DataFrame) -> dict:
 def seeds(ladder: pd.DataFrame) -> dict:
     """The final pipeline across the cross-fit split seeds, and the label offset against it."""
     final = ladder[(ladder["variant"] == FINAL) & (ladder["features"] == "all")]
-    free = ladder[(ladder["variant"] == "+group shift +class bias") & (ladder["features"] == "all")]
+    free = ladder[(ladder["variant"] == LABEL_FREE) & (ladder["features"] == "all")]
     out = {"n_seeds": final["seed"].nunique()}
     for source, suffix in ((final, ""), (free, "_lf")):
         for task, t in (("binary", "b"), ("multiclass", "m")):
@@ -214,7 +215,7 @@ def like_for_like(improvement: pd.DataFrame, variants: dict) -> dict:
         for variant, key in (
             ("base", "base"),
             ("+feedback", "fbo"),
-            ("+group shift +class bias", "lf"),
+            (LABEL_FREE, "lf"),
             (FINAL, "fin"),
             ("+random feedback", "rand"),
         ):

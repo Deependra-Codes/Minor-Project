@@ -168,7 +168,7 @@ def test_ratio_features_are_scored_on_every_split_seed(results_dir):
 
 def test_corrector_table_covers_both_tasks_on_every_split_seed(results_dir):
     table = pd.read_csv(results_dir / "corrector.csv")
-    assert {(t, s) for t, s in zip(table["task"], table["seed"], strict=True)} == {
-        (t, s) for t in ("binary", "multiclass") for s in (42, 43, 44)
-    }
+    assert len(table.drop_duplicates(["task", "features", "seed"])) == len(table) == 2 * 2 * 3
+    assert len(pd.read_csv(results_dir / "corrector_rivals.csv")) == 4 * 3  # no NSL-KDD files in this run
+    assert set(pd.read_csv(results_dir / "corrector_stress.csv")["features"]) >= {"all", "no_ttl"}
     assert table[["macro_f1", "auc", "far_at_base_detection"]].apply(lambda c: c.between(0, 1).all()).all()

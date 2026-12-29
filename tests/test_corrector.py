@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ids.corrector import correct, corrected_run, join, next_queries
+from ids.corrector import correct, corrected_run, corrector_table, join, next_queries
 from ids.data import Split, make_split, read_partition
 from ids.feedback import crossfit_halves
 
@@ -41,3 +41,11 @@ def test_no_held_label_reaches_a_prediction(data_dir):
     clean, dirty = (corrected_run(s, seeds=(42,), per_round=5, rounds=2) for s in (split, dirty))
     for task in ("binary", "multiclass"):
         assert np.array_equal(clean[42][task][held], dirty[42][task][held]), task
+
+
+def test_the_table_reports_f1_per_class_and_they_average_to_macro_f1(data_dir):
+    split = make_split(*read_partition(data_dir), "multiclass")
+    rows = pd.DataFrame(corrector_table(split, "all", (42,), base_detection=0.9, per_round=5))
+    row = rows[rows["task"] == "multiclass"].iloc[0]
+    per_class = [row[f"f1_{c}"] for c in sorted(set(split.y_test))]
+    assert np.mean(per_class) == pytest.approx(row["macro_f1"])

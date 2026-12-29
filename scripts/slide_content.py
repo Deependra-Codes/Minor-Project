@@ -14,7 +14,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent))  # so `import slide_rigor` works however this file is loaded
 import slide_rigor as rigor  # noqa: E402
-from slide_rigor import FINAL, f3, pct, rare_classes, table, zero_day  # noqa: E402
+from slide_corrector import corrector  # noqa: E402
+from slide_rigor import FINAL, LABEL_FREE, f3, pct, rare_classes, table, zero_day  # noqa: E402
 
 TEMPLATE = Path(__file__).with_name("slide_content_template.md")
 METHOD = {
@@ -36,7 +37,6 @@ VARIANTS = {
     "+feedback +label shift +class bias": "+ analyst feedback + label offset + rare-class bias",
     "+random feedback": "control: random analyst labels instead",
 }
-LABEL_FREE = "+group shift +class bias"
 
 
 def scores(b: pd.Series, m: pd.Series) -> list[str]:
@@ -284,9 +284,9 @@ def values(results: Path) -> dict:
     values |= rigor.estimates(read("em_estimates")) | rigor.groups(read("group_sensitivity"))
     values |= rigor.choices(read("model_choice"), read("feedback_choice")) | rigor.trivial(res)
     values |= rigor.like_for_like(read("improvement"), VARIANTS) | rigor.ttl_note(values["fs_top"])
-    values |= rigor.host_mix(read("ttl_shift"), attribution, counts)
+    values |= rigor.host_mix(read("ttl_shift"), attribution, counts) | zero_day(read("zero_day"))
     values |= rigor.stability(read("ranking_stability"))
-    return values | zero_day(read("zero_day"))
+    return values | corrector(read)
 
 
 def main(results: Path, out: Path) -> None:

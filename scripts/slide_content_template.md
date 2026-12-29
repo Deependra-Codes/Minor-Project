@@ -312,37 +312,79 @@ $group_table
 
 ---
 
-## Slide 20: Conclusion
+## Slide 20: Results 7: the corrector
+
+- **Title:** A small model that learns only what changed
+- **Table (the same number of labels, $labels_total, for every row that uses labels; mean of $n_seeds cross-fit splits):**
+
+$corr_table
+
+- **Table (10-class F1 per class; corrector: mean of $n_seeds splits):**
+
+$corr_class_table
+
+- **How it works:** the trained detector stays fixed. A shallow model, fitted only on the flows the analyst labelled, moves its attack score. The 10-class model still names the attack
+- **Our recommended detector uses 39 features, without TTL:** binary false alarms $corr_b_far at detection $corr_b_dr, macro-F1 $corr_b_f1; 10-class macro-F1 $corr_m_f1
+
+**Speaker notes:** Refitting on 175,341 training rows gives the analyst's labels very little say. The corrector sees only those labels, so it learns how live traffic differs from training. The gain is in the ranking as well as the threshold: AUC rises. We recommend the 39-feature version although it scores slightly lower, because the next slide shows what an attacker can do to the 42-feature one.
+
+---
+
+## Slide 21: Results 8: we tried to break it
+
+- **Title:** Fair rivals, a second dataset, and an attacker
+- **Table (every method gets the same number of labels; mean of $n_seeds splits):**
+
+$rival_table
+
+- **Table (UNSW-NB15, binary, one split):**
+
+$stress_table
+
+- "Trained model" here is the mean of three XGBoosts, the corrector's starting point, so it differs slightly from the single XGBoost on slide 20
+
+- With all 42 features, an attacker who rewrites the source TTL after labelling cuts detection to $corr_ttl_dr. Without TTL the rewrite does nothing
+- Without TTL and without connection counters: macro-F1 $corr_noct_f1, false alarms $corr_noct_far, detection $corr_noct_dr. Part of the gain depends on those counters
+
+**Speaker notes:** A simple model trained on random analyst labels alone is a strong rival, so it belongs in the table. On UNSW-NB15 the corrector beats it. On NSL-KDD, used with no re-tuning, the corrector beats the trained detector by a wide margin, but random labels alone do about as well at the larger budget. Shuffling the analyst's labels destroys the gain, and removing flows identical to a labelled one does not.
+
+---
+
+## Slide 22: Conclusion
 
 - **Title:** What this project shows
-- Analyst labels are the one step that improves the detector itself: binary AUC $b_base_auc → $b_fbo_auc, false alarms at the baseline's detection $b_base_far_m → $b_fbo_far_m; label-free steps only move the threshold
+- Only analyst labels improve the detector itself; label-free steps only move the threshold. In the earlier pipeline labels raise binary AUC $b_base_auc → $b_fbo_auc; with the corrector it reaches $corr_b_auc
 - False alarms are more than a traffic-mix change: on attack-host TTLs the same model flags $oof_far_hosts of normal flows in training data and $test_far_hosts in the test file
 - Some classes have a hard ceiling: no model passes $ceil_m_acc 10-class accuracy or about $ceil_m_f1_hi macro-F1, and Analysis and Backdoor are capped near F1 $cap_Analysis and $cap_Backdoor
 - One header byte decides most verdicts: rewriting the source TTL hides all but $xgb_mode_dr of attacks from XGBoost; a 39-feature detector resists that rewrite and, after adaptation, reaches 10-class macro-F1 $m_nt_fb_f1
-- Final 10-class system ($n_seeds splits): macro-F1 $m_base_f1 → $m_seed_f1, false alarms $m_base_far → $m_seed_far, Worms recall $g_Worms_base → $g_Worms_final
+- The corrector, 39 features, $corr_labels analyst labels, against XGBoost with none: binary false alarms $b_base_far → $corr_b_far, macro-F1 $b_base_f1 → $corr_b_f1; 10-class macro-F1 $m_base_f1 → $corr_m_f1
+- The earlier pipeline, 10-class ($n_seeds splits): macro-F1 $m_base_f1 → $m_seed_f1, false alarms $m_base_far → $m_seed_far, Worms recall $g_Worms_base → $g_Worms_final
 - $fs_k features come close to $fs_n_full for 10-class macro-F1, not for binary false alarms
 
 **Speaker notes:** The practical message for a security team: measure the ceiling first, check whether a gain survives at matched detection, and spend analyst time on the flows the model is least sure about.
 
 ---
 
-## Slide 21: Limitations and next steps
+## Slide 23: Limitations and next steps
 
 - **Title:** Limitations and next steps
-- One dataset, built on a testbed with known artefacts; next is a cross-dataset test, for example CIC-IDS2017
+- Both datasets come from testbeds. On NSL-KDD the corrector beats the trained detector, but random labels alone match it at the larger budget (slide 21)
+- The corrector relies partly on connection counters, which behave differently in the test file (slide 21)
+- Several methods were scored on the test file during the project. The corrector's design was fixed on training data before its first test score; the 39-feature recommendation was made later, for security, and scores slightly lower
 - Analyst feedback is simulated with the true test labels
+- The corrector does not help every attack type: against XGBoost, 10-class F1 falls for $corr_worse; against the earlier pipeline, for $corr_worse_old (slide 20)
 - $n_seeds cross-fit splits only; 10-class false alarms range across them ($m_seed_far)
 - The group count is fixed by hand, and results move with it (slide 19)
 - The idea of grouping came from studying TTL false alarms on the test file. The groups themselves come from training labels, and the earlier TTL rule and round size were also set after looks at the test file
 - The TTL rewrite is a feature-space simulation, and the forgery test changes at most two features without checking that the forged flow still works as an attack
 - The files hold no addresses or times, so host-held-out and time-ordered tests are impossible, and the test file is sorted into label blocks, so a stream cannot be built from row order
-- Next, for the major project: a second dataset, a drift alarm on real traffic, constrained adversarial flows, and more split seeds
+- Next, for the major project: real network traffic, a drift alarm on real traffic, constrained adversarial flows, and more split seeds
 
 **Speaker notes:** These are honest limits, not hidden ones. Each next step extends the same pipeline.
 
 ---
 
-## Slide 22: References
+## Slide 24: References
 
 1. N. Moustafa and J. Slay, "UNSW-NB15: A comprehensive data set for network intrusion detection systems (UNSW-NB15 network data set)," in *Proc. MilCIS*, 2015.
 2. S. M. Kasongo and Y. Sun, "Performance analysis of intrusion detection systems using a feature selection method on the UNSW-NB15 dataset," *Journal of Big Data*, vol. 7, art. 105, 2020.
@@ -356,10 +398,11 @@ $group_table
 10. A. Alexandari, A. Kundaje and A. Shrikumar, "Maximum likelihood with bias-corrected calibration is hard-to-beat at label shift adaptation," in *Proc. ICML*, 2020.
 11. S. Nogueira, K. Sechidis and G. Brown, "On the stability of feature selection algorithms," *Journal of Machine Learning Research*, vol. 18, no. 174, 2018.
 12. D. Arp *et al.*, "Dos and don'ts of machine learning in computer security," in *Proc. USENIX Security*, 2022.
+13. M. Tavallaee, E. Bagheri, W. Lu and A. A. Ghorbani, "A detailed analysis of the KDD CUP 99 data set," in *Proc. IEEE Symposium on Computational Intelligence for Security and Defense Applications (CISDA)*, 2009.
 
 ---
 
-## Slide 23: Thank you
+## Slide 25: Thank you
 
 - **Title:** Thank you
 - Questions and suggestions are welcome
@@ -370,15 +413,23 @@ $group_table
 
 **Why UNSW-NB15 and not NSL-KDD?** NSL-KDD derives from 1998–99 traffic. UNSW-NB15 has modern attacks and an official train/test split.
 
+We use NSL-KDD only as a second check of the corrector, with no re-tuning.
+
 **Why not deep learning?** The question is which features matter and why the errors happen. Tree ensembles are strong on tabular data, train in minutes on a CPU, and stay explainable.
 
 **Why is class-balanced HistGB so good at binary?** Balancing assumes a 50/50 mix, so it moves the threshold. False alarms fall from $hgb_plain_b_far to $hgb_b_far, and detection falls from $hgb_plain_b_dr to $hgb_b_dr. It is a different operating point, not a better detector.
 
-**Class-balanced HistGB is almost as good at binary, so why the pipeline?** It reaches $hgb_b_far false alarms at $hgb_b_dr detection with no labels, close to our $b_seed_far at $b_seed_dr. Our clear gain is the 10-class task: macro-F1 $m_seed_f1 against $hgb_m_f1, false alarms $m_seed_far against $hgb_m_far.
+**Class-balanced HistGB is almost as good at binary, so why the pipeline?** It reaches $hgb_b_far false alarms at $hgb_b_dr detection with no labels, close to the earlier pipeline at $b_seed_far and $b_seed_dr. The corrector is well ahead of both, at $corr_b_far and $corr_b_dr. The earlier pipeline's clear gain is the 10-class task: macro-F1 $m_seed_f1 against $hgb_m_f1, false alarms $m_seed_far against $hgb_m_far.
 
 **Is the prior shift cheating?** No. EM reads only unlabelled flows from the other half of the test file, and no flow is scored by a pipeline that read it. It does assume batches of earlier traffic exist.
 
 **Is the analyst feedback cheating?** It uses $labels_used test labels per half, $labels_total in all, which we count and report. Labels come from one half and scores from the other, so the scored flows are random, not the easy ones left over. A random-label control is in the table.
+
+**Would a simple model trained on the same labels do as well?** We tested it (slide 21). On UNSW-NB15 the corrector is clearly better. On NSL-KDD the two are level at the larger budget.
+
+**Can we compare this with published accuracy on UNSW-NB15?** Not directly. Most papers use no labels from the test period. Our fair comparison is against methods given the same labels.
+
+**Did you tune on the test file?** The corrector's design was chosen by simulation inside the training file and fixed before it was scored. We say openly that earlier methods had also been scored on this test file.
 
 **What is the ceiling?** If two flows have identical features but different labels, no model can get both right. Answering each identical group with its majority label gives the best possible score: $ceil_m_acc accuracy for 10 classes.
 
@@ -390,4 +441,4 @@ $group_table
 
 **Why is 10-class false alarms a range?** It moves with the random split ($m_seed_far), so we quote the mean of $n_seeds splits.
 
-**What is new here?** A corrected ceiling with a per-class error budget, a same-TTL control for held-out attacks, a test of whether each gain survives at matched detection, and cross-fitted adaptation under the official protocol.
+**What is new here?** A corrector fitted on analyst labels alone and tested against equal-label rivals and an attacker, a corrected ceiling with a per-class error budget, a same-TTL control for held-out attacks, a test of whether each gain survives at matched detection, and cross-fitted adaptation under the official protocol.

@@ -282,6 +282,8 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 | + analyst feedback | 88.79% | 23.5% | 98.8% | 78.63% | 0.532 | 22.2% |
 | + analyst feedback + group shift | 91.02% | 17.1% | 97.7% | 81.31% | 0.542 | 14.1% |
 | + analyst feedback + group shift + rare-class bias | 91.47% | 15.8% | 97.4% | 79.55% | 0.578 | 17.2% |
+| + analyst feedback + label offset | 93.34% | 7.5% | 94.0% | 83.11% | 0.545 | 8.1% |
+| + analyst feedback + label offset + rare-class bias | 93.34% | 7.5% | 94.0% | 79.96% | 0.578 | 14.2% |
 | control: random analyst labels instead | 87.46% | 25.9% | 98.4% | 77.62% | 0.525 | 22.8% |
 
 - **Table (same variants, threshold-free):**
@@ -297,10 +299,28 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 | + analyst feedback | 0.987 | 18.9% | 0.987 | 15.5% |
 | + analyst feedback + group shift | 0.987 | 20.3% | 0.986 | 16.7% |
 | + analyst feedback + group shift + rare-class bias | 0.987 | 20.4% | 0.986 | 17.2% |
+| + analyst feedback + label offset | 0.987 | 19.2% | 0.987 | 15.4% |
+| + analyst feedback + label offset + rare-class bias | 0.987 | 19.2% | 0.984 | 17.3% |
 | control: random analyst labels instead | 0.985 | 24.6% | 0.986 | 17.5% |
 
-- **Final, 10-class (mean of 3 cross-fit splits):** macro-F1 0.505 → 0.577 (range 0.575 to 0.579), false alarms 24.3% → 19.7% (range 17.2% to 22.4%)
-- **Final, binary (mean of 3 splits):** false alarms 26.2% → 15.5% (range 14.5% to 16.1%), detection 98.2% → 97.3% (range 97.2% to 97.4%)
+- **Table (correcting traffic shift with the analyst's own labels; same 2,000 labels, mean of 3 cross-fit splits):**
+
+| Task | Setup | Accuracy | Macro-F1 | False alarms | Detection |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Binary | XGBoost baseline | 87.2% | 0.866 | 26.2% | 98.2% |
+| Binary | Feedback + group shift + class bias | 91.6% | 0.914 | 15.5% | 97.3% |
+| Binary | Feedback + label offset | 93.4% | 0.933 | 7.6% | 94.2% |
+| Binary | The same, with ratio features | 93.1% | 0.930 | 7.9% | 94.0% |
+| 10-class | XGBoost baseline | 76.2% | 0.505 | 24.3% | 97.2% |
+| 10-class | Feedback + group shift + class bias | 78.5% | 0.577 | 19.7% | 97.1% |
+| 10-class | Feedback + label offset | 80.3% | 0.583 | 14.8% | 96.2% |
+| 10-class | The same, with ratio features | 80.3% | 0.590 | 15.6% | 96.3% |
+
+  - Each queried flow is predicted before the analyst labels it. Comparing the two gives one offset for the attack score, at no extra label cost
+  - The offset replaces the EM estimate of the attack share. It lowers false alarms and gives up some detection
+
+- **Before the offset, 10-class (mean of 3 cross-fit splits):** macro-F1 0.505 → 0.577 (range 0.575 to 0.579), false alarms 24.3% → 19.7% (range 17.2% to 22.4%)
+- **Before the offset, binary (mean of 3 splits):** false alarms 26.2% → 15.5% (range 14.5% to 16.1%), detection 98.2% → 97.3% (range 97.2% to 97.4%)
 - **No labels at all (mean of 3 splits):** binary false alarms 16.0% (range 15.1% to 16.5%) at detection 96.1% (range 95.8% to 96.2%); 10-class macro-F1 0.547 (range 0.546 to 0.548)
 - **Cost:** 1,000 analyst labels per half, 2,000 in all, 2.4% of the test file
 - **Figure:** `results/feedback.png`
@@ -393,37 +413,128 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 
 ---
 
-## Slide 20: Conclusion
+## Slide 20: Results 7: the corrector
+
+- **Title:** A small model that learns only what changed
+- **Table (the same number of labels, 2,000, for every row that uses labels; mean of 3 cross-fit splits):**
+
+| Task | Setup | Accuracy | Macro-F1 | False alarms | Detection | AUC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Binary | XGBoost, no labels | 87.2% | 0.866 | 26.2% | 98.2% | 0.983 |
+| Binary | Feedback + group shift + class bias | 91.6% | 0.914 | 15.5% | 97.3% | 0.987 |
+| Binary | Corrector, features: All 42 | 96.5% | 0.965 | 2.7% | 95.9% | 0.994 |
+| Binary | Corrector, features: 39, no TTL | 96.3% | 0.962 | 3.1% | 95.8% | 0.993 |
+| 10-class | XGBoost, no labels | 76.2% | 0.505 | 24.3% | 97.2% | 0.981 |
+| 10-class | Feedback + group shift + class bias | 78.5% | 0.577 | 19.7% | 97.1% | 0.985 |
+| 10-class | Corrector, features: All 42 | 85.1% | 0.600 | 3.5% | 96.1% | 0.994 |
+| 10-class | Corrector, features: 39, no TTL | 84.4% | 0.596 | 4.7% | 96.1% | 0.993 |
+
+- **Table (10-class F1 per class; corrector: mean of 3 splits):**
+
+| Class | XGBoost, no labels | Earlier pipeline, one split | Corrector, features: All 42 | Corrector, features: 39, no TTL |
+| --- | ---: | ---: | ---: | ---: |
+| Analysis | 0.075 | 0.043 | 0.092 | 0.121 |
+| Backdoor | 0.034 | 0.107 | 0.046 | 0.056 |
+| DoS | 0.205 | 0.456 | 0.406 | 0.403 |
+| Exploits | 0.710 | 0.715 | 0.719 | 0.707 |
+| Fuzzers | 0.376 | 0.480 | 0.642 | 0.637 |
+| Generic | 0.984 | 0.985 | 0.984 | 0.984 |
+| Normal | 0.845 | 0.887 | 0.959 | 0.953 |
+| Reconnaissance | 0.866 | 0.863 | 0.862 | 0.861 |
+| Shellcode | 0.499 | 0.587 | 0.591 | 0.585 |
+| Worms | 0.456 | 0.653 | 0.703 | 0.653 |
+
+- **How it works:** the trained detector stays fixed. A shallow model, fitted only on the flows the analyst labelled, moves its attack score. The 10-class model still names the attack
+- **Our recommended detector uses 39 features, without TTL:** binary false alarms 3.1% at detection 95.8%, macro-F1 0.962; 10-class macro-F1 0.596
+
+**Speaker notes:** Refitting on 175,341 training rows gives the analyst's labels very little say. The corrector sees only those labels, so it learns how live traffic differs from training. The gain is in the ranking as well as the threshold: AUC rises. We recommend the 39-feature version although it scores slightly lower, because the next slide shows what an attacker can do to the 42-feature one.
+
+---
+
+## Slide 21: Results 8: we tried to break it
+
+- **Title:** Fair rivals, a second dataset, and an attacker
+- **Table (every method gets the same number of labels; mean of 3 splits):**
+
+| Dataset | Labels | Method | Accuracy | Macro-F1 | False alarms | Detection | AUC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| UNSW-NB15 | 0 | trained model, no labels | 87.2% | 0.867 | 26.1% | 98.1% | 0.983 |
+| UNSW-NB15 | 2,000 | random labels only | 94.3% | 0.943 | 6.2% | 94.8% | 0.987 |
+| UNSW-NB15 | 2,000 | refit, heavy labels + offset | 94.9% | 0.949 | 6.0% | 95.7% | 0.991 |
+| UNSW-NB15 | 2,000 | corrector | 96.5% | 0.965 | 2.7% | 95.9% | 0.994 |
+| NSL-KDD | 0 | trained model, no labels | 79.5% | 0.795 | 2.9% | 66.3% | 0.970 |
+| NSL-KDD | 2,000 | random labels only | 97.3% | 0.973 | 3.9% | 98.3% | 0.996 |
+| NSL-KDD | 2,000 | refit, heavy labels + offset | 96.4% | 0.963 | 3.6% | 96.4% | 0.988 |
+| NSL-KDD | 2,000 | corrector | 97.4% | 0.973 | 4.7% | 98.9% | 0.983 |
+| NSL-KDD | 540 | random labels only | 95.0% | 0.949 | 7.3% | 96.8% | 0.987 |
+| NSL-KDD | 540 | refit, heavy labels + offset | 92.9% | 0.928 | 3.1% | 89.8% | 0.982 |
+| NSL-KDD | 540 | corrector | 95.7% | 0.956 | 6.3% | 97.2% | 0.979 |
+
+- **Table (UNSW-NB15, binary, one split):**
+
+| Features | Check | Accuracy | Macro-F1 | False alarms | Detection | AUC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 42, all | clean | 96.5% | 0.964 | 2.7% | 95.8% | 0.994 |
+| 42, all | no copies of labelled flows | 96.5% | 0.965 | 2.6% | 95.8% | 0.994 |
+| 42, all | analyst labels shuffled | 84.0% | 0.829 | 34.4% | 98.9% | 0.980 |
+| 42, all | attacker rewrites source TTL after labelling | 43.8% | 0.306 | 2.7% | 0.2% | 0.521 |
+| 39, no TTL | clean | 96.2% | 0.962 | 3.3% | 95.8% | 0.993 |
+| 39, no TTL | no copies of labelled flows | 96.2% | 0.962 | 3.3% | 95.8% | 0.993 |
+| 39, no TTL | analyst labels shuffled | 84.6% | 0.837 | 32.4% | 98.5% | 0.977 |
+| 39, no TTL | attacker rewrites source TTL after labelling | 96.2% | 0.962 | 3.3% | 95.8% | 0.993 |
+| 39, no TTL | 100 labels in all | 93.2% | 0.932 | 4.8% | 91.6% | 0.984 |
+| 39, no TTL | 200 labels in all | 94.0% | 0.939 | 4.1% | 92.4% | 0.986 |
+| 39, no TTL | 400 labels in all | 94.9% | 0.949 | 4.1% | 94.2% | 0.989 |
+| 39, no TTL | 1000 labels in all | 95.7% | 0.956 | 4.0% | 95.4% | 0.992 |
+| 30, no TTL, no connection counters | clean | 93.4% | 0.934 | 3.8% | 91.1% | 0.983 |
+| 30, no TTL, no connection counters | no copies of labelled flows | 93.6% | 0.935 | 3.8% | 91.4% | 0.984 |
+| 30, no TTL, no connection counters | analyst labels shuffled | 84.0% | 0.831 | 33.3% | 98.2% | 0.978 |
+| 30, no TTL, no connection counters | attacker rewrites source TTL after labelling | 93.4% | 0.934 | 3.8% | 91.1% | 0.983 |
+
+- "Trained model" here is the mean of three XGBoosts, the corrector's starting point, so it differs slightly from the single XGBoost on slide 20
+
+- With all 42 features, an attacker who rewrites the source TTL after labelling cuts detection to 0.2%. Without TTL the rewrite does nothing
+- Without TTL and without connection counters: macro-F1 0.934, false alarms 3.8%, detection 91.1%. Part of the gain depends on those counters
+
+**Speaker notes:** A simple model trained on random analyst labels alone is a strong rival, so it belongs in the table. On UNSW-NB15 the corrector beats it. On NSL-KDD, used with no re-tuning, the corrector beats the trained detector by a wide margin, but random labels alone do about as well at the larger budget. Shuffling the analyst's labels destroys the gain, and removing flows identical to a labelled one does not.
+
+---
+
+## Slide 22: Conclusion
 
 - **Title:** What this project shows
-- Analyst labels are the one step that improves the detector itself: binary AUC 0.983 → 0.987, false alarms at the baseline's detection 26.2% → 18.9%; label-free steps only move the threshold
+- Only analyst labels improve the detector itself; label-free steps only move the threshold. In the earlier pipeline labels raise binary AUC 0.983 → 0.987; with the corrector it reaches 0.993
 - False alarms are more than a traffic-mix change: on attack-host TTLs the same model flags 31.2% of normal flows in training data and 50.5% in the test file
 - Some classes have a hard ceiling: no model passes 93.60% 10-class accuracy or about 0.788 macro-F1, and Analysis and Backdoor are capped near F1 0.262 and 0.271
 - One header byte decides most verdicts: rewriting the source TTL hides all but 0.23% of attacks from XGBoost; a 39-feature detector resists that rewrite and, after adaptation, reaches 10-class macro-F1 0.564
-- Final 10-class system (3 splits): macro-F1 0.505 → 0.577 (range 0.575 to 0.579), false alarms 24.3% → 19.7% (range 17.2% to 22.4%), Worms recall 0.409 → 0.705
+- The corrector, 39 features, 2,000 analyst labels, against XGBoost with none: binary false alarms 26.2% → 3.1%, macro-F1 0.866 → 0.962; 10-class macro-F1 0.505 → 0.596
+- The earlier pipeline, 10-class (3 splits): macro-F1 0.505 → 0.577 (range 0.575 to 0.579), false alarms 24.3% → 19.7% (range 17.2% to 22.4%), Worms recall 0.409 → 0.705
 - 10 features come close to 42 for 10-class macro-F1, not for binary false alarms
 
 **Speaker notes:** The practical message for a security team: measure the ceiling first, check whether a gain survives at matched detection, and spend analyst time on the flows the model is least sure about.
 
 ---
 
-## Slide 21: Limitations and next steps
+## Slide 23: Limitations and next steps
 
 - **Title:** Limitations and next steps
-- One dataset, built on a testbed with known artefacts; next is a cross-dataset test, for example CIC-IDS2017
+- Both datasets come from testbeds. On NSL-KDD the corrector beats the trained detector, but random labels alone match it at the larger budget (slide 21)
+- The corrector relies partly on connection counters, which behave differently in the test file (slide 21)
+- Several methods were scored on the test file during the project. The corrector's design was fixed on training data before its first test score; the 39-feature recommendation was made later, for security, and scores slightly lower
 - Analyst feedback is simulated with the true test labels
+- The corrector does not help every attack type: against XGBoost, 10-class F1 falls for Exploits, Reconnaissance; against the earlier pipeline, for Backdoor, DoS, Exploits, Generic, Reconnaissance, Shellcode (slide 20)
 - 3 cross-fit splits only; 10-class false alarms range across them (19.7% (range 17.2% to 22.4%))
 - The group count is fixed by hand, and results move with it (slide 19)
 - The idea of grouping came from studying TTL false alarms on the test file. The groups themselves come from training labels, and the earlier TTL rule and round size were also set after looks at the test file
 - The TTL rewrite is a feature-space simulation, and the forgery test changes at most two features without checking that the forged flow still works as an attack
 - The files hold no addresses or times, so host-held-out and time-ordered tests are impossible, and the test file is sorted into label blocks, so a stream cannot be built from row order
-- Next, for the major project: a second dataset, a drift alarm on real traffic, constrained adversarial flows, and more split seeds
+- Next, for the major project: real network traffic, a drift alarm on real traffic, constrained adversarial flows, and more split seeds
 
 **Speaker notes:** These are honest limits, not hidden ones. Each next step extends the same pipeline.
 
 ---
 
-## Slide 22: References
+## Slide 24: References
 
 1. N. Moustafa and J. Slay, "UNSW-NB15: A comprehensive data set for network intrusion detection systems (UNSW-NB15 network data set)," in *Proc. MilCIS*, 2015.
 2. S. M. Kasongo and Y. Sun, "Performance analysis of intrusion detection systems using a feature selection method on the UNSW-NB15 dataset," *Journal of Big Data*, vol. 7, art. 105, 2020.
@@ -437,10 +548,11 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 10. A. Alexandari, A. Kundaje and A. Shrikumar, "Maximum likelihood with bias-corrected calibration is hard-to-beat at label shift adaptation," in *Proc. ICML*, 2020.
 11. S. Nogueira, K. Sechidis and G. Brown, "On the stability of feature selection algorithms," *Journal of Machine Learning Research*, vol. 18, no. 174, 2018.
 12. D. Arp *et al.*, "Dos and don'ts of machine learning in computer security," in *Proc. USENIX Security*, 2022.
+13. M. Tavallaee, E. Bagheri, W. Lu and A. A. Ghorbani, "A detailed analysis of the KDD CUP 99 data set," in *Proc. IEEE Symposium on Computational Intelligence for Security and Defense Applications (CISDA)*, 2009.
 
 ---
 
-## Slide 23: Thank you
+## Slide 25: Thank you
 
 - **Title:** Thank you
 - Questions and suggestions are welcome
@@ -451,15 +563,23 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 
 **Why UNSW-NB15 and not NSL-KDD?** NSL-KDD derives from 1998–99 traffic. UNSW-NB15 has modern attacks and an official train/test split.
 
+We use NSL-KDD only as a second check of the corrector, with no re-tuning.
+
 **Why not deep learning?** The question is which features matter and why the errors happen. Tree ensembles are strong on tabular data, train in minutes on a CPU, and stay explainable.
 
 **Why is class-balanced HistGB so good at binary?** Balancing assumes a 50/50 mix, so it moves the threshold. False alarms fall from 26.6% to 15.7%, and detection falls from 98.7% to 96.8%. It is a different operating point, not a better detector.
 
-**Class-balanced HistGB is almost as good at binary, so why the pipeline?** It reaches 15.7% false alarms at 96.8% detection with no labels, close to our 15.5% (range 14.5% to 16.1%) at 97.3% (range 97.2% to 97.4%). Our clear gain is the 10-class task: macro-F1 0.577 (range 0.575 to 0.579) against 0.502, false alarms 19.7% (range 17.2% to 22.4%) against 40.4%.
+**Class-balanced HistGB is almost as good at binary, so why the pipeline?** It reaches 15.7% false alarms at 96.8% detection with no labels, close to the earlier pipeline at 15.5% (range 14.5% to 16.1%) and 97.3% (range 97.2% to 97.4%). The corrector is well ahead of both, at 3.1% and 95.8%. The earlier pipeline's clear gain is the 10-class task: macro-F1 0.577 (range 0.575 to 0.579) against 0.502, false alarms 19.7% (range 17.2% to 22.4%) against 40.4%.
 
 **Is the prior shift cheating?** No. EM reads only unlabelled flows from the other half of the test file, and no flow is scored by a pipeline that read it. It does assume batches of earlier traffic exist.
 
 **Is the analyst feedback cheating?** It uses 1,000 test labels per half, 2,000 in all, which we count and report. Labels come from one half and scores from the other, so the scored flows are random, not the easy ones left over. A random-label control is in the table.
+
+**Would a simple model trained on the same labels do as well?** We tested it (slide 21). On UNSW-NB15 the corrector is clearly better. On NSL-KDD the two are level at the larger budget.
+
+**Can we compare this with published accuracy on UNSW-NB15?** Not directly. Most papers use no labels from the test period. Our fair comparison is against methods given the same labels.
+
+**Did you tune on the test file?** The corrector's design was chosen by simulation inside the training file and fixed before it was scored. We say openly that earlier methods had also been scored on this test file.
 
 **What is the ceiling?** If two flows have identical features but different labels, no model can get both right. Answering each identical group with its majority label gives the best possible score: 93.60% accuracy for 10 classes.
 
@@ -471,4 +591,4 @@ Every number here comes from `results/*.csv`, produced by `python -m ids.run` on
 
 **Why is 10-class false alarms a range?** It moves with the random split (19.7% (range 17.2% to 22.4%)), so we quote the mean of 3 splits.
 
-**What is new here?** A corrected ceiling with a per-class error budget, a same-TTL control for held-out attacks, a test of whether each gain survives at matched detection, and cross-fitted adaptation under the official protocol.
+**What is new here?** A corrector fitted on analyst labels alone and tested against equal-label rivals and an attacker, a corrected ceiling with a per-class error budget, a same-TTL control for held-out attacks, a test of whether each gain survives at matched detection, and cross-fitted adaptation under the official protocol.

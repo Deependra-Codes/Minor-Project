@@ -9,7 +9,7 @@ whole clusters of flows were hidden from the detector.
 import numpy as np
 import pandas as pd
 from scipy.special import logsumexp
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import f1_score, roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_predict
 from xgboost import XGBClassifier
 
@@ -71,7 +71,7 @@ def join(log_odds: np.ndarray, log_proba: np.ndarray, normal: int) -> np.ndarray
     return out
 
 
-def _base_scores(split: Split, ratios: Split) -> np.ndarray:
+def base_scores(split: Split, ratios: Split) -> np.ndarray:
     """Mean attack log-odds of three detectors fitted on the training file."""
     attack = split.y_train.where(split.y_train == NORMAL, "Attack")
     fits = [(split, attack), (split, split.y_train), (ratios, attack)]
@@ -96,7 +96,7 @@ def corrected_run(split: Split, seeds: tuple[int, ...], per_round: int = 100, ro
     ratios = Split(add_ratios(split.X_train), add_ratios(split.X_test), split.y_train, split.y_test)
     classes, is_attack = np.unique(split.y_train), (split.y_test != NORMAL).to_numpy()
     y, normal = np.searchsorted(classes, split.y_train), int(np.searchsorted(classes, NORMAL))
-    base = _base_scores(split, ratios)
+    base = base_scores(split, ratios)
     cv = StratifiedKFold(5, shuffle=True, random_state=SEED)
     raw = cross_val_predict(MODELS[FINAL_MODEL](SEED), ratios.X_train, y, cv=cv, method="predict_proba")
     oof, out = np.log(raw + EPS), {}
@@ -120,18 +120,20 @@ def corrected_run(split: Split, seeds: tuple[int, ...], per_round: int = 100, ro
 
 
 def corrector_table(
-    split: Split, seeds: tuple[int, ...], base_detection: float, per_round: int = 100
+    split: Split, features: str, seeds: tuple[int, ...], base_detection: float, per_round: int = 100
 ) -> list[dict]:
     """Scores per task and seed. `base_detection` is plain XGBoost's, for false alarms at equal detection."""
     is_attack = (split.y_test != NORMAL).to_numpy()
     truth = {"binary": split.y_test.where(~is_attack, "Attack"), "multiclass": split.y_test}
-    rows = []
+    names, rows = sorted(set(split.y_test)), []
     for seed, run in corrected_run(split, seeds, per_round).items():
         ranking = {
             "auc": float(roc_auc_score(is_attack, run["log_odds"])),
             "far_at_base_detection": far_at_detection(is_attack, run["log_odds"], base_detection),
         }
         for task, y in truth.items():
-            row = {"task": task, "seed": seed, "labels_total": run["labels_total"]}
+            row = {"task": task, "features": features, "seed": seed, "labels_total": run["labels_total"]}
             rows.append(row | score(y, run[task]) | ranking)
+        per_class = f1_score(split.y_test, run["multiclass"], labels=names, average=None, zero_division=0)
+        rows[-1] |= {f"f1_{name}": f1 for name, f1 in zip(names, per_class, strict=True)}
     return rows

@@ -14,6 +14,7 @@ CATEGORICAL = ["proto", "service", "state"]
 TARGETS = ["attack_cat", "label"]
 DROPPED = ["id"]  # row number, not a traffic feature
 NORMAL = "Normal"
+NSL_FILES, NSL_CATEGORICAL = ("KDDTrain+.txt", "KDDTest+.txt"), ["1", "2", "3"]
 RATIOS = [  # source against destination, and repeats against volume: relations a tree split cannot express
     ("sbytes", "dbytes"),
     ("spkts", "dpkts"),
@@ -90,3 +91,25 @@ def add_ratios(X: pd.DataFrame) -> pd.DataFrame:
     if {"sbytes", "spkts", "smean"} <= set(X):
         out["sbytes_rounding"] = X["sbytes"] - X["spkts"] * X["smean"]
     return out
+
+
+def read_nsl_kdd(data_dir: Path) -> Split | None:
+    """The official KDDTrain+/KDDTest+ split, or None when the files are absent. Labels are attack names.
+
+    Attack names with under 200 training rows, or none, are pooled as "other". The difficulty column is
+    derived from classifiers run on the labels, so it is dropped.
+    """
+    paths = [data_dir / name for name in NSL_FILES]
+    if not all(p.exists() for p in paths):
+        return None
+    train, test = (pd.read_csv(p, header=None).rename(columns=str) for p in paths)
+    X_train, X_test = (df.iloc[:, :41].copy() for df in (train, test))
+    encoder = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
+    X_train[NSL_CATEGORICAL] = encoder.fit_transform(train[NSL_CATEGORICAL])
+    X_test[NSL_CATEGORICAL] = encoder.transform(test[NSL_CATEGORICAL])
+    counts = train["41"].value_counts()
+    common = set(counts.index[counts >= 200]) | {"normal"}
+    y_train, y_test = (
+        df["41"].where(df["41"].isin(common), "other").replace("normal", NORMAL) for df in (train, test)
+    )
+    return Split(X_train.astype(float), X_test.astype(float), y_train, y_test)
