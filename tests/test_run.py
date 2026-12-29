@@ -25,6 +25,8 @@ def test_end_to_end_writes_every_output(results_dir):
         "+feedback",
         "+feedback +group shift",
         "+feedback +group shift +class bias",
+        "+feedback +label shift",
+        "+feedback +label shift +class bias",
         "+random feedback",
         "oracle group shift",
     ]
@@ -155,3 +157,18 @@ def test_worst_forged_pair_is_built_on_the_worst_single_feature(results_dir):
         single, pair = rows[rows["n_forged"] == 1], rows[rows["n_forged"] == 2]
         worst = single.loc[single["detection"].idxmin(), "forged"]
         assert len(pair) == len(single) - 1 and pair["forged"].str.startswith(f"{worst}+").all(), fs
+
+
+def test_ratio_features_are_scored_on_every_split_seed(results_dir):
+    seeds = pd.read_csv(results_dir / "ladder_seeds.csv")
+    for task, rows in seeds[seeds["features"] == "ratios"].groupby("task"):
+        assert sorted(rows["seed"].unique()) == [42, 43, 44], task
+    assert set(seeds.loc[seeds["features"] == "ratios", "task"]) == {"binary", "multiclass"}
+
+
+def test_corrector_table_covers_both_tasks_on_every_split_seed(results_dir):
+    table = pd.read_csv(results_dir / "corrector.csv")
+    assert {(t, s) for t, s in zip(table["task"], table["seed"], strict=True)} == {
+        (t, s) for t in ("binary", "multiclass") for s in (42, 43, 44)
+    }
+    assert table[["macro_f1", "auc", "far_at_base_detection"]].apply(lambda c: c.between(0, 1).all()).all()

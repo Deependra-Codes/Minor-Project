@@ -13,11 +13,22 @@ ALLOWED = {
     "ceiling": set(),
     "metrics": {"data"},
     "selection": {"data"},
+    "corrector": {"adapt", "data", "feedback", "metrics", "models"},
     "evasion": {"data", "metrics", "models", "plots"},
     "experiments": {"ceiling", "data", "evasion", "metrics", "models", "plots", "selection"},
     "feedback": {"adapt", "data", "metrics", "models"},
     "ladder": {"adapt", "data", "feedback", "metrics", "models", "plots"},
-    "run": {"data", "evasion", "experiments", "feedback", "ladder", "plots", "selection"},
+    "run": {
+        "corrector",
+        "data",
+        "evasion",
+        "experiments",
+        "feedback",
+        "ladder",
+        "models",
+        "plots",
+        "selection",
+    },
 }
 
 

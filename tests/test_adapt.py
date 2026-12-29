@@ -8,9 +8,11 @@ from ids.adapt import (
     em_group_shares,
     fit_bcts,
     group_prior_shift,
+    label_offset,
     prior_shift,
     query_balanced,
     query_uncertain,
+    shift_attack,
     tune_class_bias,
 )
 
@@ -114,3 +116,23 @@ def test_query_picks_the_least_certain_unlabelled_flows():
     proba = np.array([[0.9, 0.1], [0.55, 0.45], [0.5, 0.5], [0.3, 0.7], [0.52, 0.48]])
     # margins: 0.8, 0.1, 0.0, 0.4, 0.04 -> flow 2 is already labelled, so take 4 then 1
     assert list(query_uncertain(proba, budget=2, labelled=np.array([2]))) == [4, 1]
+
+
+def test_label_offset_recovers_a_shift_from_borderline_flows_only():
+    # the model says z, the live traffic really follows z - 1.2; an analyst only sees flows near z = 0
+    rng = np.random.default_rng(0)
+    z = rng.normal(0, 0.3, 1000)
+    is_attack = rng.random(1000) < 1 / (1 + np.exp(-(z - 1.2)))
+    assert label_offset(z, is_attack) == pytest.approx(-1.2, abs=0.2)
+
+
+def test_label_offset_stays_finite_when_every_label_agrees():
+    assert 0 < label_offset(np.zeros(5), np.ones(5, bool)) < 10
+
+
+def test_shift_attack_moves_the_attack_odds_and_keeps_the_ratios_among_attacks():
+    logp = np.log(np.array([[0.4, 0.45, 0.15]]))  # column 0 is Normal
+    out = shift_attack(logp, normal=0, offset=-0.7)
+    assert np.exp(out).sum() == pytest.approx(1)
+    assert np.log((1 - np.exp(out[0, 0])) / np.exp(out[0, 0])) == pytest.approx(np.log(0.6 / 0.4) - 0.7)
+    assert np.exp(out[0, 1] - out[0, 2]) == pytest.approx(3)

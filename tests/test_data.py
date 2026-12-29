@@ -1,7 +1,8 @@
+import numpy as np
 import pandas as pd
 import pytest
 
-from ids.data import TEST_FILE, TRAIN_FILE, make_split, read_partition
+from ids.data import TEST_FILE, TRAIN_FILE, add_ratios, make_split, read_partition
 
 
 def test_split_drops_id_and_targets(data_dir):
@@ -43,3 +44,11 @@ def test_byte_order_mark_does_not_hide_the_id_column(data_dir):
         (data_dir / name).write_text("﻿" + text, encoding="utf-8")
     split = make_split(*read_partition(data_dir), "binary")
     assert not any("id" in c for c in split.X_train.columns)
+
+
+def test_add_ratios_keeps_every_column_and_is_finite_on_empty_flows():
+    X = pd.DataFrame({"sbytes": [100.0, 0.0], "dbytes": [49.0, 0.0], "ct_state_ttl": [1, 2]})
+    out = add_ratios(X)
+    assert list(out["sbytes_per_dbytes"]) == [2.0, 0.0]
+    assert np.isfinite(out.to_numpy()).all() and list(out.columns[:3]) == list(X.columns)
+    assert list(X.columns) == ["sbytes", "dbytes", "ct_state_ttl"]  # the input is not edited

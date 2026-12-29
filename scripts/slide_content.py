@@ -14,7 +14,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent))  # so `import slide_rigor` works however this file is loaded
 import slide_rigor as rigor  # noqa: E402
-from slide_rigor import f3, pct, rare_classes, table, zero_day  # noqa: E402
+from slide_rigor import FINAL, f3, pct, rare_classes, table, zero_day  # noqa: E402
 
 TEMPLATE = Path(__file__).with_name("slide_content_template.md")
 METHOD = {
@@ -32,9 +32,10 @@ VARIANTS = {
     "+feedback": "+ analyst feedback",
     "+feedback +group shift": "+ analyst feedback + group shift",
     "+feedback +group shift +class bias": "+ analyst feedback + group shift + rare-class bias",
+    "+feedback +label shift": "+ analyst feedback + label offset",
+    "+feedback +label shift +class bias": "+ analyst feedback + label offset + rare-class bias",
     "+random feedback": "control: random analyst labels instead",
 }
-FINAL = "+feedback +group shift +class bias"
 LABEL_FREE = "+group shift +class bias"
 
 
@@ -283,9 +284,8 @@ def values(results: Path) -> dict:
     values |= rigor.estimates(read("em_estimates")) | rigor.groups(read("group_sensitivity"))
     values |= rigor.choices(read("model_choice"), read("feedback_choice")) | rigor.trivial(res)
     values |= rigor.like_for_like(read("improvement"), VARIANTS) | rigor.ttl_note(values["fs_top"])
-    values |= rigor.host_mix(read("ttl_shift"), attribution, counts) | rigor.stability(
-        read("ranking_stability")
-    )
+    values |= rigor.host_mix(read("ttl_shift"), attribution, counts)
+    values |= rigor.stability(read("ranking_stability"))
     return values | zero_day(read("zero_day"))
 
 

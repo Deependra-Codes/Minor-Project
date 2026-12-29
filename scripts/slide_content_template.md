@@ -247,8 +247,15 @@ $ladder_table
 
 $roc_table
 
-- **Final, 10-class (mean of $n_seeds cross-fit splits):** macro-F1 $m_base_f1 → $m_seed_f1, false alarms $m_base_far → $m_seed_far
-- **Final, binary (mean of $n_seeds splits):** false alarms $b_base_far → $b_seed_far, detection $b_base_dr → $b_seed_dr
+- **Table (correcting traffic shift with the analyst's own labels; same $labels_total labels, mean of $n_seeds cross-fit splits):**
+
+$shift_table
+
+  - Each queried flow is predicted before the analyst labels it. Comparing the two gives one offset for the attack score, at no extra label cost
+  - The offset replaces the EM estimate of the attack share. It lowers false alarms and gives up some detection
+
+- **Before the offset, 10-class (mean of $n_seeds cross-fit splits):** macro-F1 $m_base_f1 → $m_seed_f1, false alarms $m_base_far → $m_seed_far
+- **Before the offset, binary (mean of $n_seeds splits):** false alarms $b_base_far → $b_seed_far, detection $b_base_dr → $b_seed_dr
 - **No labels at all (mean of $n_seeds splits):** binary false alarms $b_lf_seed_far at detection $b_lf_seed_dr; 10-class macro-F1 $m_lf_seed_f1
 - **Cost:** $labels_used analyst labels per half, $labels_total in all, $label_share of the test file
 - **Figure:** `results/feedback.png`

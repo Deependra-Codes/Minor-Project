@@ -10,8 +10,8 @@ analyst should label, for the feedback loop in feedback.py.
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize
-from scipy.special import logsumexp
+from scipy.optimize import brentq, minimize
+from scipy.special import expit, logsumexp
 
 
 def fit_bcts(log_proba: np.ndarray, y: np.ndarray) -> tuple[float, np.ndarray]:
@@ -37,6 +37,31 @@ def calibrate(log_proba: np.ndarray, temperature: float, bias: np.ndarray) -> np
     return z - logsumexp(z, axis=1, keepdims=True)
 
 
+def attack_mass(log_proba: np.ndarray, normal: int) -> np.ndarray:
+    return 1 - np.exp(log_proba[:, normal])
+
+
+def share_by_group(values: np.ndarray, groups: np.ndarray, weight: np.ndarray | None = None) -> dict:
+    out = {}
+    for g in np.unique(groups):
+        rows = groups == g
+        out[int(g)] = float(np.average(values[rows], weights=None if weight is None else weight[rows]))
+    return out
+
+
+def label_weights(is_attack: np.ndarray, groups: np.ndarray, source: dict, target: dict) -> np.ndarray:
+    """What a training flow counts for once its group's attack share moves from source to target."""
+    w = np.ones(len(groups))
+    for g, s in source.items():
+        rows = groups == g
+        w[rows] = np.where(is_attack[rows], target[g] / s, (1 - target[g]) / (1 - s))
+    return w
+
+
+def attack_odds(log_proba: np.ndarray, normal: int) -> np.ndarray:
+    return logsumexp(np.delete(log_proba, normal, axis=1), axis=1) - log_proba[:, normal]
+
+
 def em_attack_share(
     p_attack: np.ndarray, train_share: float, tol: float = 1e-9, max_iter: int = 1000
 ) -> float:
@@ -56,6 +81,23 @@ def prior_shift(log_proba: np.ndarray, normal: int, train_share: float, test_sha
     shift = np.full(log_proba.shape[1], np.log(test_share / train_share))
     shift[normal] = np.log((1 - test_share) / (1 - train_share))
     return log_proba + shift
+
+
+def label_offset(log_odds: np.ndarray, is_attack: np.ndarray, prior_sd: float = 2.0) -> float:
+    """How far live traffic sits from the model's attack log-odds, from flows an analyst has labelled.
+
+    Queries are chosen by the model's prediction alone, so given that prediction their labels are unbiased.
+    They cluster at the decision boundary, where a slope cannot be identified; only the offset is fitted.
+    `log_odds` must come from a model that had not seen these labels. The prior keeps the answer finite.
+    """
+    return float(brentq(lambda d: np.sum(expit(log_odds + d) - is_attack) + d / prior_sd**2, -50, 50))
+
+
+def shift_attack(log_proba: np.ndarray, normal: int, offset: float) -> np.ndarray:
+    """Add offset to the attack log-odds of every flow; ratios among attacks are untouched."""
+    out = log_proba + offset
+    out[:, normal] = log_proba[:, normal]
+    return out - logsumexp(out, axis=1, keepdims=True)
 
 
 def em_group_shares(

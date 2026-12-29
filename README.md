@@ -46,7 +46,8 @@ python scripts/slide_content.py
 |---|---|
 | `results/improvement.csv` | The headline ladder for both tasks and both feature sets, cross-fitted so every test flow is scored by a pipeline that never read it |
 | `results/bootstrap.csv` | Paired, class-stratified, family-wise intervals of each headline gain |
-| `results/ladder_seeds.csv` | The ladder across three cross-fit split seeds |
+| `results/ladder_seeds.csv` | The ladder across three cross-fit split seeds, with and without ratio features |
+| `results/corrector.csv` | The corrector learned from analyst labels alone, both tasks, three split seeds |
 | `results/em_estimates.csv` | Each label-free estimate of the attack share, beside the true one |
 | `results/group_sensitivity.csv` | The group prior shift for 1 to 16 groups |
 | `results/model_choice.csv`, `feedback_choice.csv` | The model and the feedback settings, chosen on the training file alone |

@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 
 from ids.data import Split, make_split, read_partition
-from ids.feedback import crossfit_halves, feedback_choice
+from ids.feedback import before_labelling, crossfit_halves, feedback_choice
 from ids.ladder import fit_groups, fit_source, run_fold
 
 
@@ -57,3 +57,18 @@ def test_feedback_choice_reads_only_the_training_file(data_dir):
     rows = feedback_choice(blind, "multiclass", per_round=3, rounds=1, sample=200)
     assert len(rows) == 8 and sum(r["chosen"] for r in rows) == 1  # 2 strategies x 4 weights
     assert {r["strategy"] for r in rows} == {"margin", "balanced"}
+
+
+def test_a_fold_scores_the_label_shift_variants(data_dir):
+    split = _split(data_dir)
+    source = fit_source(split, seed=42)
+    pool, held = crossfit_halves(len(split.y_test), seed=42)
+    fold = run_fold(split, source, pool, held, per_round=5, rounds=2, strategy="margin", weight=20)
+    assert {"+feedback +label shift", "+feedback +label shift +class bias"} <= set(fold.variants)
+
+
+def test_every_label_is_compared_with_a_prediction_made_before_it_was_read():
+    # batch r must be read from history[r]; later models have already been fitted on that label
+    history = [np.full((6, 2), float(r)) for r in range(3)]
+    out = before_labelling(history, labelled=np.array([4, 1, 5, 0]), per_round=2)
+    assert out[:, 0].tolist() == [0.0, 0.0, 1.0, 1.0]

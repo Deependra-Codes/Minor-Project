@@ -14,6 +14,26 @@ CATEGORICAL = ["proto", "service", "state"]
 TARGETS = ["attack_cat", "label"]
 DROPPED = ["id"]  # row number, not a traffic feature
 NORMAL = "Normal"
+RATIOS = [  # source against destination, and repeats against volume: relations a tree split cannot express
+    ("sbytes", "dbytes"),
+    ("spkts", "dpkts"),
+    ("smean", "dmean"),
+    ("sload", "dload"),
+    ("sinpkt", "dinpkt"),
+    ("sjit", "djit"),
+    ("sloss", "spkts"),
+    ("ct_dst_ltm", "ct_src_ltm"),
+    ("ct_srv_src", "ct_srv_dst"),
+]
+CONNECTION_COUNTS = [
+    "ct_srv_src",
+    "ct_dst_ltm",
+    "ct_src_dport_ltm",
+    "ct_dst_sport_ltm",
+    "ct_dst_src_ltm",
+    "ct_src_ltm",
+    "ct_srv_dst",
+]
 
 Task = Literal["binary", "multiclass"]
 
@@ -53,3 +73,20 @@ def make_split(train: pd.DataFrame, test: pd.DataFrame, task: Task) -> Split:
     X_train[CATEGORICAL] = encoder.fit_transform(train[CATEGORICAL].astype(str))
     X_test[CATEGORICAL] = encoder.transform(test[CATEGORICAL].astype(str))
     return Split(X_train, X_test, target(train, task), target(test, task))
+
+
+def add_ratios(X: pd.DataFrame) -> pd.DataFrame:
+    """X plus features computed from each flow's own columns. Pairs that X lacks are skipped."""
+    out = X.copy()
+    for a, b in RATIOS:
+        if {a, b} <= set(X):
+            out[f"{a}_per_{b}"] = X[a] / (X[b] + 1)
+    if {"sbytes", "dbytes", "dur"} <= set(X):
+        out["bytes_per_second"] = (X["sbytes"] + X["dbytes"]) / (X["dur"] + 1e-6)
+    if {"ackdat", "tcprtt"} <= set(X):
+        out["ackdat_share"] = X["ackdat"] / (X["tcprtt"] + 1e-6)
+    if set(CONNECTION_COUNTS) <= set(X):
+        out["ct_total"] = X[CONNECTION_COUNTS].sum(axis=1)
+    if {"sbytes", "spkts", "smean"} <= set(X):
+        out["sbytes_rounding"] = X["sbytes"] - X["spkts"] * X["smean"]
+    return out

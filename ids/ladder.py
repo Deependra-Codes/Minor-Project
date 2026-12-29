@@ -11,29 +11,36 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.special import logsumexp
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_predict
 from sklearn.tree import DecisionTreeClassifier
 
 from ids.adapt import (
+    attack_mass,
+    attack_odds,
     calibrate,
     em_attack_share,
     em_group_shares,
     fit_bcts,
     group_prior_shift,
+    label_offset,
+    label_weights,
     prior_shift,
+    share_by_group,
+    shift_attack,
     tune_class_bias,
 )
 from ids.data import NORMAL, Split
-from ids.feedback import ROUNDS, crossfit_halves, run_feedback
+from ids.feedback import ROUNDS, before_labelling, crossfit_halves, run_feedback
 from ids.metrics import far_at_detection, paired_bootstrap, per_class_recall, score
 from ids.models import FINAL_MODEL, MODELS, SEED, fit_proba
 from ids.plots import confusion, recall_gain
 
 GROUPS, MIN_LEAF = 8, 0.05  # set before any test score was read; results/group_sensitivity.csv varies k
+MIN_GROUP = 200  # pool flows a group needs before its attack share is re-read
 FAMILY = 24  # headline intervals: 2 tasks x 2 feature sets x 2 pipelines x 3 metrics (Bonferroni)
 LABEL_FREE, FINAL = "+group shift +class bias", "+feedback +group shift +class bias"
+LABEL_SHIFT = "+feedback +label shift"
 EPS = 1e-12
 
 
@@ -75,27 +82,6 @@ def fit_source(split: Split, seed: int) -> Source:
     )
 
 
-def _attack(log_proba: np.ndarray, normal: int) -> np.ndarray:
-    return 1 - np.exp(log_proba[:, normal])
-
-
-def _share_by_group(values: np.ndarray, groups: np.ndarray, weight: np.ndarray | None = None) -> dict:
-    out = {}
-    for g in np.unique(groups):
-        rows = groups == g
-        out[int(g)] = float(np.average(values[rows], weights=None if weight is None else weight[rows]))
-    return out
-
-
-def _label_weights(is_attack: np.ndarray, groups: np.ndarray, source: dict, target: dict) -> np.ndarray:
-    """What a training flow counts for once its group's attack share moves from source to target."""
-    w = np.ones(len(groups))
-    for g, s in source.items():
-        rows = groups == g
-        w[rows] = np.where(is_attack[rows], target[g] / s, (1 - target[g]) / (1 - s))
-    return w
-
-
 @dataclass(frozen=True)
 class Fold:
     variants: dict[str, np.ndarray]  # predicted class names for the held flows
@@ -105,8 +91,31 @@ class Fold:
     attack_odds: dict[str, np.ndarray]  # log-odds of attack for the held flows, for threshold-free scores
 
 
-def _attack_odds(log_proba: np.ndarray, normal: int) -> np.ndarray:
-    return logsumexp(np.delete(log_proba, normal, axis=1), axis=1) - log_proba[:, normal]
+def _bias_at(source: Source, train_groups: np.ndarray, src: dict, dst: dict) -> np.ndarray:
+    """Class bias tuned on out-of-fold training rows, moved to the live attack share of each group."""
+    return tune_class_bias(
+        group_prior_shift(source.oof, train_groups, source.normal, src, dst),
+        source.y,
+        fixed=source.normal,
+        weight=label_weights(source.y != source.normal, train_groups, src, dst),
+    )
+
+
+def _label_shift(split, source: Source, pool, fb_cal, asked, labelled, groups, src) -> dict[str, np.ndarray]:
+    """Move the feedback model by the offset its own queries reveal, where the group shift relies on EM.
+
+    `asked` holds the posteriors each labelled flow had when it was queried; `groups` is (train, test).
+    """
+    normal, (train_groups, test_groups) = source.normal, groups
+    log_odds = attack_odds(calibrate(np.log(asked + EPS), source.temperature, source.bias), normal)
+    offset = label_offset(log_odds, (split.y_test.iloc[labelled] != NORMAL).to_numpy())
+    shifted = shift_attack(fb_cal, normal, offset)
+    live = share_by_group(attack_mass(shifted[pool], normal), test_groups[pool])
+    sizes = pd.Series(test_groups[pool]).value_counts()
+    movable = [g for g, s in src.items() if sizes.get(g, 0) >= MIN_GROUP and 0.02 <= s <= 0.98]
+    dst = src | {g: float(np.clip(live[g], 1e-3, 1 - 1e-3)) for g in movable}
+    bias = _bias_at(source, train_groups, src, dst)
+    return {LABEL_SHIFT: shifted, f"{LABEL_SHIFT} +class bias": shifted + bias}
 
 
 def run_fold(split, source, pool, held, per_round, rounds, strategy, weight, random_baseline=False) -> Fold:
@@ -115,27 +124,22 @@ def run_fold(split, source, pool, held, per_round, rounds, strategy, weight, ran
     test_groups, train_groups = source.groups(split.X_test), source.groups(split.X_train)
     base = np.log(source.proba + EPS)
     cal = calibrate(base, T, b)
-    label_share, oof_share = float(np.mean(source.y != normal)), float(_attack(source.oof, normal).mean())
+    label_share, oof_share = float(np.mean(source.y != normal)), float(attack_mass(source.oof, normal).mean())
     plain = em_attack_share(1 - source.proba[pool, normal], label_share)
-    calibrated = em_attack_share(_attack(cal[pool], normal), oof_share)
-    src = _share_by_group(_attack(source.oof, normal), train_groups)
-    dst = em_group_shares(_attack(cal[pool], normal), test_groups[pool], src)
+    calibrated = em_attack_share(attack_mass(cal[pool], normal), oof_share)
+    src = share_by_group(attack_mass(source.oof, normal), train_groups)
+    dst = em_group_shares(attack_mass(cal[pool], normal), test_groups[pool], src)
     grouped = group_prior_shift(cal, test_groups, normal, src, dst)
-    bias = tune_class_bias(
-        group_prior_shift(source.oof, train_groups, normal, src, dst),
-        source.y,
-        fixed=normal,
-        weight=_label_weights(source.y != normal, train_groups, src, dst),
-    )
+    bias = _bias_at(source, train_groups, src, dst)
     labelled, fb_proba, history = run_feedback(split, source.proba, pool, per_round, rounds, strategy, weight)
     fb_cal = calibrate(np.log(fb_proba + EPS), T, b)
     fb_labels = np.r_[
         (split.y_train != NORMAL).to_numpy(), (split.y_test.iloc[labelled] != NORMAL).to_numpy()
     ]
     fb_weight = np.r_[np.ones(len(source.y)), np.full(len(labelled), weight)]
-    fb_src = _share_by_group(fb_labels.astype(float), np.r_[train_groups, test_groups[labelled]], fb_weight)
+    fb_src = share_by_group(fb_labels.astype(float), np.r_[train_groups, test_groups[labelled]], fb_weight)
     rest = np.setdiff1d(pool, labelled)
-    fb_dst = em_group_shares(_attack(fb_cal[rest], normal), test_groups[rest], fb_src)
+    fb_dst = em_group_shares(attack_mass(fb_cal[rest], normal), test_groups[rest], fb_src)
     fb_grouped = group_prior_shift(fb_cal, test_groups, normal, fb_src, fb_dst)
     logs = {
         "base": base,
@@ -148,6 +152,8 @@ def run_fold(split, source, pool, held, per_round, rounds, strategy, weight, ran
         "+feedback +group shift": fb_grouped,
         FINAL: fb_grouped + bias,
     }
+    asked, groups = before_labelling(history, labelled, per_round), (train_groups, test_groups)
+    logs |= _label_shift(split, source, pool, fb_cal, asked, labelled, groups, src)
     if random_baseline:
         logs["+random feedback"] = np.log(
             run_feedback(split, source.proba, pool, per_round, rounds, "random", weight)[1] + EPS
@@ -165,7 +171,7 @@ def run_fold(split, source, pool, held, per_round, rounds, strategy, weight, ran
         [classes[p[held].argmax(1)] for p in history],
         labelled,
         estimates,
-        {k: _attack_odds(v, normal)[held] for k, v in logs.items()},
+        {k: attack_odds(v, normal)[held] for k, v in logs.items()},
     )
 
 
@@ -174,13 +180,13 @@ def oracle_shift(split, source) -> tuple[np.ndarray, np.ndarray]:
     normal = source.normal
     cal = calibrate(np.log(source.proba + EPS), source.temperature, source.bias)
     test_groups, train_groups = source.groups(split.X_test), source.groups(split.X_train)
-    src = _share_by_group(_attack(source.oof, normal), train_groups)
-    true = _share_by_group((split.y_test != NORMAL).to_numpy().astype(float), test_groups)
+    src = share_by_group(attack_mass(source.oof, normal), train_groups)
+    true = share_by_group((split.y_test != NORMAL).to_numpy().astype(float), test_groups)
     dst = {
         g: float(np.clip(true.get(g, s), 1e-3, 1 - 1e-3)) if 0.02 <= s <= 0.98 else s for g, s in src.items()
     }
     shifted = group_prior_shift(cal, test_groups, normal, src, dst)
-    return source.classes[shifted.argmax(1)], _attack_odds(shifted, normal)
+    return source.classes[shifted.argmax(1)], attack_odds(shifted, normal)
 
 
 def group_sensitivity(split, source, task, features, seed) -> list[dict]:
@@ -191,10 +197,10 @@ def group_sensitivity(split, source, task, features, seed) -> list[dict]:
     for k in (1, 2, 4, 8, 16):
         groups = fit_groups(split.X_train, source.y != normal, k, MIN_LEAF)
         test_groups, train_groups = groups(split.X_test), groups(split.X_train)
-        src = _share_by_group(_attack(source.oof, normal), train_groups)
+        src = share_by_group(attack_mass(source.oof, normal), train_groups)
         pred = np.empty(len(y), dtype=object)
         for pool, held in ((a, b), (b, a)):
-            dst = em_group_shares(_attack(cal[pool], normal), test_groups[pool], src)
+            dst = em_group_shares(attack_mass(cal[pool], normal), test_groups[pool], src)
             pred[held] = source.classes[group_prior_shift(cal, test_groups, normal, src, dst)[held].argmax(1)]
         rows.append({"task": task, "features": features, "groups": k} | score(y, pred))
     return rows

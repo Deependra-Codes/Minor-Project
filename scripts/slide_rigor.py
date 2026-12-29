@@ -54,7 +54,7 @@ def bootstrap(boot: pd.DataFrame) -> dict:
 
 
 def seeds(ladder: pd.DataFrame) -> dict:
-    """The final pipeline across the cross-fit split seeds."""
+    """The final pipeline across the cross-fit split seeds, and the label offset against it."""
     final = ladder[(ladder["variant"] == FINAL) & (ladder["features"] == "all")]
     free = ladder[(ladder["variant"] == "+group shift +class bias") & (ladder["features"] == "all")]
     out = {"n_seeds": final["seed"].nunique()}
@@ -68,7 +68,26 @@ def seeds(ladder: pd.DataFrame) -> dict:
             ):
                 span = f"{show(rows[col].min())} to {show(rows[col].max())}"
                 out[f"{t}{suffix}_seed_{key}"] = f"{show(rows[col].mean())} (range {span})"
-    return out
+    return out | label_shift(ladder)
+
+
+def label_shift(ladder: pd.DataFrame) -> dict:
+    """The label offset against the group shift it replaces, averaged over the cross-fit split seeds."""
+    offset = {"binary": "+feedback +label shift", "multiclass": "+feedback +label shift +class bias"}
+    setups = [("XGBoost baseline", "all", dict.fromkeys(offset, "base"))]
+    setups += [("Feedback + group shift + class bias", "all", dict.fromkeys(offset, FINAL))]
+    setups += [("Feedback + label offset", "all", offset)]
+    setups += [("The same, with ratio features", "ratios", offset)]
+    columns = ["accuracy", "macro_f1", "false_alarm_rate", "detection_rate"]
+    mean = ladder.groupby(["task", "features", "variant"])[columns].mean()
+    rows = []
+    for task, name in TASK.items():
+        for setup, features, variant in setups:
+            r = mean.loc[(task, features, variant[task])]
+            rates = [pct(r["false_alarm_rate"]), pct(r["detection_rate"])]
+            rows.append([name, setup, pct(r["accuracy"]), f3(r["macro_f1"]), *rates])
+    header = ["Task", "Setup", "Accuracy", "Macro-F1", "False alarms", "Detection"]
+    return {"shift_table": table(header, rows)}
 
 
 def estimates(est: pd.DataFrame) -> dict:

@@ -8,11 +8,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from ids.data import Split, make_split, read_partition, target
+from ids.corrector import corrector_table
+from ids.data import Split, add_ratios, make_split, read_partition, target
 from ids.evasion import evasion, feature_sets
 from ids.experiments import baselines, ceiling, diagnose, model_choice, selection, zero_day
 from ids.feedback import feedback_choice
 from ids.ladder import improve
+from ids.models import SEED
 from ids.plots import feedback_chart
 from ids.selection import ranking_stability
 
@@ -69,8 +71,18 @@ def main(argv: list[str] | None = None) -> None:
         for seed in SPLIT_SEEDS:
             print(f"[{task}] improve, split seed {seed} ...", flush=True)
             seed_rows += improve(split, task, "all", args.out, *ladder_args, seed=seed, full=False)["ladder"]
+        ratios = Split(add_ratios(split.X_train), add_ratios(split.X_test), split.y_train, split.y_test)
+        for seed in (SEED, *SPLIT_SEEDS):
+            print(f"[{task}] improve, ratio features, split seed {seed} ...", flush=True)
+            ladder_run = improve(ratios, task, "ratios", args.out, *ladder_args, seed=seed, full=False)
+            seed_rows += ladder_run["ladder"]
         ceilings.append(ceiling(split, task, args.out))
     ladder, curve = tables["ladder"], tables["curve"]
+    print("[both] corrector learned from analyst labels ...", flush=True)
+    detection = next(r["detection_rate"] for r in ladder if (r["task"], r["variant"]) == ("binary", "base"))
+    # ten rounds instead of five, so the corrector spends the same number of labels as the ladder
+    halved = max(1, args.feedback_per_round // 2)
+    corrected = corrector_table(split, (SEED, *SPLIT_SEEDS), detection, halved)
     print("[binary] zero-day ...", flush=True)
     zero = zero_day(train, test, args.out)
     print("[binary] diagnose false alarms ...", flush=True)
@@ -85,6 +97,7 @@ def main(argv: list[str] | None = None) -> None:
         ("results", rows),
         ("improvement", ladder),
         ("ladder_seeds", ladder + seed_rows),
+        ("corrector", corrected),
         ("feedback_curve", curve),
         ("bootstrap", tables["bootstrap"]),
         ("em_estimates", tables["estimates"]),

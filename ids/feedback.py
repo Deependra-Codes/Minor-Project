@@ -42,6 +42,12 @@ def run_feedback(split, start, pool, per_round, rounds, strategy, weight):
     return pool[picked], proba, history
 
 
+def before_labelling(history: list[np.ndarray], labelled: np.ndarray, per_round: int) -> np.ndarray:
+    """Each labelled flow's posteriors from the round that queried it, before any model saw its label."""
+    batches = [labelled[i : i + per_round] for i in range(0, len(labelled), per_round)]
+    return np.concatenate([history[r][batch] for r, batch in enumerate(batches)])
+
+
 def _to_share(y: np.ndarray, share: float, rng: np.random.Generator) -> np.ndarray:
     """Row positions resampled to the given attack share, keeping as many rows as possible."""
     normal, attack = np.flatnonzero(y == NORMAL), np.flatnonzero(y != NORMAL)
